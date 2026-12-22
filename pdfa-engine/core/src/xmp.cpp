@@ -203,6 +203,35 @@ std::string xmpElementText(const std::string& xmp, const std::string& localName)
   return std::string();
 }
 
+// The dc:title a file already carries: PDF 2.0 files have it only there.
+std::string oldXmpTitle(Ctx& ctx) {
+  const std::string xmp = oldXmpText(ctx);
+  size_t tp = xmp.find("<dc:title");
+  size_t tend = tp == std::string::npos ? tp : xmp.find("</dc:title", tp);
+  if (tend == std::string::npos) return std::string();
+  size_t li = xmp.find("<rdf:li", tp);
+  size_t open = li < tend ? xmp.find('>', li) : std::string::npos;
+  if (open >= tend || xmp[open - 1] == '/') return std::string();
+  size_t close = xmp.find('<', open + 1);
+  std::string raw = xmp.substr(open + 1, close - open - 1);
+  static const std::pair<const char*, char> entities[] = {
+      {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}, {"&amp;", '&'}};
+  std::string out;
+  for (size_t i = 0; i < raw.size();) {
+    bool hit = false;
+    for (const auto& e : entities) {
+      const size_t n = std::char_traits<char>::length(e.first);
+      if (raw.compare(i, n, e.first) != 0) continue;
+      out += e.second;
+      i += n;
+      hit = true;
+      break;
+    }
+    if (!hit) out += raw[i++];
+  }
+  return out.find_first_not_of(" \t\r\n") == std::string::npos ? std::string() : out;
+}
+
 bool xVersionAcceptable(Ctx& ctx, const std::string& v) {
   switch (ctx.opt.level) {
     case Level::X1A: return v == "PDF/X-1a:2001" || v == "PDF/X-1a:2003";
@@ -252,13 +281,16 @@ InfoData collectInfo(Ctx& ctx) {
   QPDFObjectHandle trailer = ctx.pdf.getTrailer();
   QPDFObjectHandle info = trailer.getKey("/Info");
   const bool noInfo = !info.isDictionary();
+  const bool print = ctx.isX() || ctx.dualX();
+  d.title = noInfo ? std::string() : cleanText(info.getKey("/Title"));
+  // A print check still reports the missing /Title itself.
+  if (d.title.empty() && !(print && ctx.opt.verifyOnly)) d.title = oldXmpTitle(ctx);
   if (!info.isDictionary()) {
     if (!info.isNull()) trailer.removeKey("/Info");
-    if (!ctx.isX() && !ctx.dualX()) return d;
+    if (!print) return d;
     info = QPDFObjectHandle::newDictionary();
   }
   QPDFObjectHandle clean = QPDFObjectHandle::newDictionary();
-  d.title = cleanText(info.getKey("/Title"));
   d.author = cleanText(info.getKey("/Author"));
   d.subject = cleanText(info.getKey("/Subject"));
   d.keywords = cleanText(info.getKey("/Keywords"));
@@ -314,22 +346,7 @@ InfoData collectInfo(Ctx& ctx) {
         std::string m = xmpElementText(xmpOld, "xmp:ModifyDate");
         if (isXmpDate(m)) d.modifyIso = m;
       }
-      if (d.title.empty()) {
-        size_t tp = xmpOld.find("<dc:title");
-        size_t tend = tp == std::string::npos ? std::string::npos
-                                             : xmpOld.find("</dc:title", tp);
-        if (tend != std::string::npos) {
-          size_t li = xmpOld.find("<rdf:li", tp);
-          size_t open = (li == std::string::npos || li > tend) ? std::string::npos
-                                                               : xmpOld.find('>', li);
-          size_t close = (open == std::string::npos || open > tend)
-                             ? std::string::npos
-                             : xmpOld.find('<', open + 1);
-          if (close != std::string::npos && close <= tend && close > open + 1) {
-            d.title = xmpOld.substr(open + 1, close - open - 1);
-          }
-        }
-      }
+      if (d.title.empty()) d.title = oldXmpTitle(ctx);
     }
     if (d.title.empty() && !(x20 && ctx.opt.verifyOnly)) {
       d.title = "Untitled document";

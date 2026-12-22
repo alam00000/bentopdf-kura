@@ -1109,6 +1109,15 @@ void uaTagging(Ctx& ctx) {
 
   QPDFObjectHandle oldTree = root.getKey("/StructTreeRoot");
   std::string reason = "PDF/UA-2 output needs a namespaced tree";
+  if (oldTree.isDictionary() && ctx.ua2()) {
+    // Identification (5-x) and title (8.11.x) are written later; anything else means the tree has to be rebuilt.
+    std::vector<UaFinding> found = uaMachineCheck(ctx.pdf, 2);
+    if (std::all_of(found.begin(), found.end(), [](const UaFinding& f) {
+          return f.checkpoint.rfind("5-", 0) == 0 || f.checkpoint.rfind("8.11.", 0) == 0;
+        })) {
+      return;
+    }
+  }
   if (oldTree.isDictionary() && !ctx.ua2() && uaRepairTree(ctx, oldTree, reason)) return;
   if (root.hasKey("/StructTreeRoot")) {
     root.removeKey("/StructTreeRoot");

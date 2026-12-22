@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   fail with `RGB_UNDER_CMYK_P1` and suggest PDF/A-2b, instead of a PDF/X error
   that pointed to PDF/X-3 or X-4.
 - The web converter runs engine 1.4.1; it had been serving 1.3.0.
+- PDF/UA-2 output keeps an existing structure tree that already passes the
+  machine checks instead of always replacing it with a generated one.
+- A title kept only in the XMP metadata, as in PDF 2.0 files, is carried over
+  instead of becoming "Untitled document".
 
 ### Added
 
