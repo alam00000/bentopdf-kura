@@ -423,6 +423,11 @@ std::string checkAtom(PfAtom& a, const std::string& where) {
       if (!ok) return where + ".value: " + quote(v) + " is not a " + qtype;
       a.nums.push_back(n);
     }
+  } else if (qtype == "text" && (a.op == "<" || a.op == "<=" || a.op == ">" || a.op == ">=")) {
+    double n = 0;
+    std::string rest;
+    if (!readNumber(a.vals[0], n, rest) || !rest.empty()) return where + ".value: " + quote(a.vals[0]) + " is not a number";
+    a.nums.push_back(n);
   }
   if (a.op == "matches" || a.op == "finds") {
     for (const std::string& v : a.vals) {

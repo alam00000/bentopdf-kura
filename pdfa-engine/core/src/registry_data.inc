@@ -638,7 +638,9 @@ static const ParamDef kParams_c_variable_data_part_value[] = {
 
 static const ParamDef kParams_f_annotation_handle[] = {
     {"types", "list", "", false, true, ""},
-    {"action", "enum", "remove", true, false, "remove|flatten|hide|print"},
+    {"except", "list", "", false, false, ""},
+    {"action", "enum", "remove", true, false, "remove|flatten|hide|print|no_print|no_zoom|no_rotate|keep_normal_look|move_outside"},
+    {"only_where", "list", "", false, false, ""},
 };
 
 static const ParamDef kParams_f_bleed_around_shape[] = {
@@ -682,6 +684,7 @@ static const ParamDef kParams_f_color_map[] = {
     {"to", "text", "", false, true, ""},
     {"tolerance", "percent", "1%", true, false, ""},
     {"objects", "enum", "all", true, false, "all|text|vector|images"},
+    {"spot", "text", "", false, false, ""},
     {"only_where", "list", "", false, false, ""},
 };
 
@@ -754,7 +757,8 @@ static const ParamDef kParams_f_font_rename[] = {
 };
 
 static const ParamDef kParams_f_font_to_outlines[] = {
-    {"only", "enum", "all", true, false, "all|truetype_to_cff"},
+    {"only", "enum", "all", true, false, "all|truetype_to_cff|truetype_differences_to_cff"},
+    {"only_where", "list", "", false, false, ""},
 };
 
 static const ParamDef kParams_f_graphics_remove[] = {
@@ -775,9 +779,12 @@ static const ParamDef kParams_f_graphics_set[] = {
 };
 
 static const ParamDef kParams_f_image_downsample[] = {
-    {"kind", "enum", "colour_and_grey", true, false, "colour_and_grey|colour|grey|bitmap"},
+    {"kind", "enum", "colour_and_grey", true, false, "all|colour_and_grey|colour|grey|bitmap"},
     {"target", "resolution", "300ppi", true, false, ""},
     {"above", "resolution", "450ppi", true, false, ""},
+    {"method", "enum", "bicubic", true, false, "average|bicubic|lanczos"},
+    {"compression", "enum", "keep", true, false, "keep|jpeg|jpeg2000|zip|ccitt_g4"},
+    {"quality", "number", "85", true, false, ""},
 };
 
 static const ParamDef kParams_f_image_merge_fragments[] = {
@@ -786,6 +793,9 @@ static const ParamDef kParams_f_image_merge_fragments[] = {
 
 static const ParamDef kParams_f_image_recompress[] = {
     {"quality", "number", "90", true, false, ""},
+    {"compression", "enum", "jpeg", true, false, "jpeg|jpeg2000|zip|ccitt_g4|lossless"},
+    {"from", "enum", "jpeg2000", true, false, "any|jpeg|jpeg2000|zip|ccitt_g4"},
+    {"kind", "enum", "all", true, false, "all|colour_and_grey|colour|grey|bitmap"},
 };
 
 static const ParamDef kParams_f_image_set_interpolation[] = {
@@ -800,6 +810,10 @@ static const ParamDef kParams_f_image_sharpen[] = {
 static const ParamDef kParams_f_image_upsample[] = {
     {"target", "resolution", "300ppi", true, false, ""},
     {"below", "resolution", "300ppi", true, false, ""},
+    {"kind", "enum", "colour_and_grey", true, false, "all|colour_and_grey|colour|grey|bitmap"},
+    {"method", "enum", "bicubic", true, false, "average|bicubic|lanczos"},
+    {"compression", "enum", "keep", true, false, "keep|jpeg|jpeg2000|zip|ccitt_g4"},
+    {"quality", "number", "85", true, false, ""},
 };
 
 static const ParamDef kParams_f_ink_dot_gain[] = {
@@ -857,6 +871,7 @@ static const ParamDef kParams_f_layer_set[] = {
     {"zoom_max", "number", "", false, false, ""},
     {"name_unnamed", "bool", "false", true, false, ""},
     {"reset_to_default", "bool", "false", true, false, ""},
+    {"intent", "enum", "", false, false, "view|design|both"},
 };
 
 static const ParamDef kParams_f_outline_from_headings[] = {
@@ -1064,6 +1079,188 @@ static const ParamDef kParams_f_transparency_set_blend_space[] = {
     {"only_where", "list", "", false, false, ""},
 };
 
+static const ParamDef kParams_f_attachment_repair[] = {
+    {"what", "list", "", false, false, "names|types|dates"},
+};
+
+static const ParamDef kParams_f_bleed_scale_pages[] = {
+    {"amount", "length", "3mm", true, false, ""},
+    {"max_distortion", "percent", "0%", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_content_send_to_back[] = {
+    {"objects", "text", "", false, true, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_document_compress_objects[] = {
+    {"mode", "enum", "pack", true, false, "pack|none"},
+};
+
+static const ParamDef kParams_f_document_discard[] = {
+    {"what", "list", "", false, true, "javascript|actions|unsafe_actions|form_actions|external_links|open_action|embedded_files|thumbnails|private_data|web_capture|alternate_images|alternates_not_for_print|postscript|opi|xfa|form_fields|signatures|comments|annotations_except_links|multimedia|printer_marks|trap_networks|metadata|object_metadata|metadata_history|structure|standard_role_entries|bookmarks|dead_bookmarks|dead_links|unused_destinations|output_intents|page_labels|page_transitions|articles|viewports|job_tickets|halftones|halftones_not_for_print_exchange|compatibility_sections|char_sets|cid_sets|cxf|document_parts"},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_document_set_version[] = {
+    {"version", "enum", "1.7", true, false, "1.3|1.4|1.5|1.6|1.7|2.0"},
+    {"minimum", "bool", "false", true, false, ""},
+};
+
+static const ParamDef kParams_f_font_embed[] = {
+    {"invisible", "bool", "false", true, false, ""},
+};
+
+static const ParamDef kParams_f_font_repair[] = {
+    {"what", "list", "", false, true, "lengths|names|cmap|system_info|cid_to_gid|symbolic_cmaps|encoding|encoding_name|widths|to_unicode|cid_set|char_set"},
+};
+
+static const ParamDef kParams_f_font_simple_to_cid[] = {
+    {"only", "enum", "all", true, false, "all|differences"},
+};
+
+static const ParamDef kParams_f_font_unique_names[] = {
+    {"only_clashes", "bool", "false", true, false, ""},
+};
+
+static const ParamDef kParams_f_image_crop_hidden[] = {
+    {"kind", "enum", "all", true, false, "all|colour_and_grey|colour|grey|bitmap"},
+    {"margin", "length", "1mm", true, false, ""},
+    {"box", "enum", "none", true, false, "none|media|crop|bleed|trim|art"},
+    {"min_size", "count", "32", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_ink_apply_transfer_curves[] = {
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_ink_set_halftone[] = {
+    {"screens", "text", "", false, true, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_layer_remove[] = {
+    {"match", "text", "", false, true, ""},
+    {"content", "enum", "remove", true, false, "remove|keep|as_shown"},
+};
+
+static const ParamDef kParams_f_link_describe[] = {
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_metadata_rebuild[] = {
+    {"rules", "enum", "pdfa2", true, false, "pdfa1|pdfa2|pdfa3|pdfa4|pdfx4|pdfx6"},
+    {"only_if_invalid", "bool", "true", true, false, ""},
+};
+
+static const ParamDef kParams_f_metadata_set_property[] = {
+    {"namespace", "text", "", false, true, ""},
+    {"prefix", "text", "", false, false, ""},
+    {"name", "text", "", false, true, ""},
+    {"value", "text", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_objects_remove[] = {
+    {"objects", "text", "", false, true, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_objects_set[] = {
+    {"objects", "text", "", false, false, ""},
+    {"overprint", "bool", "", false, false, ""},
+    {"overprint_mode", "enum", "", false, false, "0|1"},
+    {"fill_alpha", "number", "", false, false, ""},
+    {"stroke_alpha", "number", "", false, false, ""},
+    {"blend_mode", "enum", "", false, false, "Normal|Multiply|Screen|Overlay|Darken|Lighten|ColorDodge|ColorBurn|HardLight|SoftLight|Difference|Exclusion|Hue|Saturation|Color|Luminosity"},
+    {"line_width", "length", "", false, false, ""},
+    {"line_cap", "enum", "", false, false, "butt|round|square"},
+    {"line_join", "enum", "", false, false, "miter|round|bevel"},
+    {"rendering_intent", "enum", "", false, false, "Perceptual|RelativeColorimetric|Saturation|AbsoluteColorimetric"},
+    {"smoothness", "number", "", false, false, ""},
+    {"flatness", "number", "", false, false, ""},
+    {"render_mode", "enum", "", false, false, "fill|stroke|fill_and_stroke|invisible"},
+    {"color", "text", "", false, false, ""},
+    {"spot", "text", "", false, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_insert[] = {
+    {"where", "enum", "after", true, false, "before|after"},
+    {"pages", "text", "all", true, false, ""},
+    {"count", "count", "1", true, false, ""},
+    {"duplicate", "bool", "false", true, false, ""},
+};
+
+static const ParamDef kParams_f_page_nest_boxes[] = {
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_outline_boxes[] = {
+    {"boxes", "list", "trim", true, false, "media|crop|bleed|trim|art"},
+    {"line_width", "length", "0.25pt", true, false, ""},
+    {"color", "text", "cmyk 0 100 0 0", true, false, ""},
+    {"spot", "text", "", false, false, ""},
+    {"layer", "text", "", false, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_remove[] = {
+    {"pages", "text", "all", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_scale_content[] = {
+    {"percent", "percent", "100%", true, false, ""},
+    {"anchor", "enum", "center", true, false, "center|lower_left|lower_right|upper_left|upper_right|left|right|top|bottom"},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_set_user_unit[] = {
+    {"factor", "number", "1", true, false, ""},
+    {"keep_size", "bool", "false", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_size_box[] = {
+    {"box", "enum", "trim", true, false, "media|crop|bleed|trim|art"},
+    {"from", "enum", "media", true, false, "media|crop|bleed|trim|art"},
+    {"anchor", "enum", "center", true, false, "center|lower_left|lower_right|upper_left|upper_right|left|right|top|bottom"},
+    {"when", "enum", "always", true, false, "always|missing"},
+    {"width", "length", "0mm", true, false, ""},
+    {"height", "length", "0mm", true, false, ""},
+    {"add_width", "length", "0mm", true, false, ""},
+    {"add_height", "length", "0mm", true, false, ""},
+    {"x", "length", "0mm", true, false, ""},
+    {"y", "length", "0mm", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_spot_set_look[] = {
+    {"match", "text", "", false, true, ""},
+    {"look", "text", "", false, true, ""},
+};
+
+static const ParamDef kParams_f_spot_to_process[] = {
+    {"match", "text", ".*", true, false, ""},
+    {"color", "text", "", false, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_structure_repair[] = {
+    {"what", "list", "", false, false, "tab_order|remove_empty|merge_headings|note_ids|id_tree|list_numbering|type_entries|label_language|language|mark_artifacts"},
+};
+
+static const ParamDef kParams_f_structure_set_type[] = {
+    {"from", "text", "", false, true, ""},
+    {"to", "text", "", false, true, ""},
+};
+
+static const ParamDef kParams_f_text_remove_missing_glyphs[] = {
+    {"only_empty", "bool", "true", true, false, ""},
+};
+
 static const CheckDef kChecks[] = {
     {"action.broken_destination", "action", "Destination points nowhere", "bool", Domain::kDoc, "is", kParams_c_action_broken_destination, 1},
     {"action.destination", "action", "Destination fit mode", "enum", Domain::kDoc, "==|!=|in|not_in", kParams_c_action_destination, 1},
@@ -1190,7 +1387,7 @@ static const CheckDef kChecks[] = {
     {"image.jbig2", "image", "JBIG2 properties", "list", Domain::kImage, "includes|excludes|count", nullptr, 0},
     {"image.jpeg2000", "image", "JPEG 2000 properties", "text", Domain::kImage, "==|!=|in|not_in|contains|starts_with|ends_with|matches|finds|occurs_in", kParams_c_image_jpeg2000, 1},
     {"image.opi", "image", "OPI comment value", "text", Domain::kImage, "==|!=|in|not_in|contains|starts_with|ends_with|matches|finds|occurs_in", kParams_c_image_opi, 2},
-    {"image.property", "image", "Image property", "text", Domain::kImage, "==|!=|in|not_in|contains|starts_with|ends_with|matches|finds|occurs_in", kParams_c_image_property, 2},
+    {"image.property", "image", "Image property", "text", Domain::kImage, "==|!=|in|not_in|contains|starts_with|ends_with|matches|finds|occurs_in|<|<=|>=|>", kParams_c_image_property, 2},
     {"image.resolution", "image", "Effective image resolution", "resolution", Domain::kImage, "<|<=|==|!=|>=|>|multiple_of", kParams_c_image_resolution, 2},
     {"image.rotation", "image", "Image rotation", "angle", Domain::kImage, "<|<=|==|!=|>=|>|multiple_of", kParams_c_image_rotation, 1},
     {"layer.configuration", "layer", "Layer configuration problems", "list", Domain::kDoc, "includes|excludes|count", nullptr, 0},
@@ -1335,14 +1532,14 @@ static const CheckDef kChecks[] = {
 };
 
 static const FixDef kFixes[] = {
-    {"annotation.handle", "annotation", "Handle annotations", kParams_f_annotation_handle, 2},
+    {"annotation.handle", "annotation", "Handle annotations", kParams_f_annotation_handle, 4},
     {"bleed.around_shape", "bleed", "Bleed around a die line", kParams_f_bleed_around_shape, 4},
     {"bleed.generate", "bleed", "Generate bleed", kParams_f_bleed_generate, 3},
     {"color.convert", "color", "Convert colours", kParams_f_color_convert, 12},
     {"color.embed_measurements", "color", "Embed spot colour measurements", kParams_f_color_embed_measurements, 1},
     {"color.icc_to_device", "color", "ICC to device colour", kParams_f_color_icc_to_device, 1},
     {"color.icc_to_v2", "color", "Downgrade ICC v4 profiles", nullptr, 0},
-    {"color.map", "color", "Replace colours", kParams_f_color_map, 5},
+    {"color.map", "color", "Replace colours", kParams_f_color_map, 6},
     {"color.nchannel_to_devicen", "color", "NChannel to DeviceN", nullptr, 0},
     {"color.process_to_spot", "color", "Process colour to spot", kParams_f_color_process_to_spot, 3},
     {"color.split_devicen", "color", "Split DeviceN", kParams_f_color_split_devicen, 1},
@@ -1358,17 +1555,17 @@ static const FixDef kFixes[] = {
     {"document.set_info", "document", "Set document information", kParams_f_document_set_info, 4},
     {"document.set_view", "document", "Set opening view", kParams_f_document_set_view, 7},
     {"font.rename", "font", "Rename fonts", kParams_f_font_rename, 2},
-    {"font.to_outlines", "font", "Convert text to outlines", kParams_f_font_to_outlines, 1},
+    {"font.to_outlines", "font", "Convert text to outlines", kParams_f_font_to_outlines, 2},
     {"form.generate_appearances", "form", "Generate field appearances", nullptr, 0},
     {"graphics.remove", "graphics", "Remove graphics state settings", kParams_f_graphics_remove, 2},
     {"graphics.set", "graphics", "Set graphics state values", kParams_f_graphics_set, 9},
-    {"image.downsample", "image", "Downsample images", kParams_f_image_downsample, 3},
+    {"image.downsample", "image", "Downsample images", kParams_f_image_downsample, 6},
     {"image.expand_filter_names", "image", "Expand abbreviated filter names", nullptr, 0},
     {"image.merge_fragments", "image", "Merge image fragments", kParams_f_image_merge_fragments, 1},
-    {"image.recompress", "image", "Recompress images", kParams_f_image_recompress, 1},
+    {"image.recompress", "image", "Recompress images", kParams_f_image_recompress, 4},
     {"image.set_interpolation", "image", "Image interpolation", kParams_f_image_set_interpolation, 1},
     {"image.sharpen", "image", "Sharpen images", kParams_f_image_sharpen, 2},
-    {"image.upsample", "image", "Upsample low-resolution images", kParams_f_image_upsample, 2},
+    {"image.upsample", "image", "Upsample low-resolution images", kParams_f_image_upsample, 6},
     {"ink.dot_gain", "ink", "Compensate dot gain", kParams_f_ink_dot_gain, 1},
     {"ink.knockout_white", "ink", "Knock out white", kParams_f_ink_knockout_white, 2},
     {"ink.min_line_width", "ink", "Thicken hairlines", kParams_f_ink_min_line_width, 2},
@@ -1377,7 +1574,7 @@ static const FixDef kFixes[] = {
     {"layer.add_view", "layer", "Add a layer view", kParams_f_layer_add_view, 4},
     {"layer.flatten", "layer", "Flatten layers", kParams_f_layer_flatten, 1},
     {"layer.move_objects", "layer", "Move objects to a layer", kParams_f_layer_move_objects, 3},
-    {"layer.set", "layer", "Change layer properties", kParams_f_layer_set, 11},
+    {"layer.set", "layer", "Change layer properties", kParams_f_layer_set, 12},
     {"link.from_text", "structure", "Links from URLs in text", nullptr, 0},
     {"metadata.uncompress_xmp", "metadata", "Store XMP uncompressed", nullptr, 0},
     {"outline.from_headings", "structure", "Bookmarks from headings", kParams_f_outline_from_headings, 1},
@@ -1413,6 +1610,46 @@ static const FixDef kFixes[] = {
     {"transparency.flatten", "transparency", "Flatten transparency", kParams_f_transparency_flatten, 1},
     {"transparency.remove_unneeded_groups", "transparency", "Remove unneeded transparency groups", kParams_f_transparency_remove_unneeded_groups, 1},
     {"transparency.set_blend_space", "transparency", "Set page blending space", kParams_f_transparency_set_blend_space, 2},
+    {"attachment.repair", "attachment", "Complete embedded file entries", kParams_f_attachment_repair, 1},
+    {"bleed.scale_pages", "bleed", "Bleed by enlarging pages", kParams_f_bleed_scale_pages, 3},
+    {"content.send_to_back", "content", "Send objects to back", kParams_f_content_send_to_back, 2},
+    {"document.compress_objects", "document", "Pack small objects", kParams_f_document_compress_objects, 1},
+    {"document.discard", "document", "Discard parts of the document", kParams_f_document_discard, 2},
+    {"document.names_to_utf8", "document", "Names as UTF-8", nullptr, 0},
+    {"document.set_version", "document", "Set PDF version", kParams_f_document_set_version, 2},
+    {"font.embed", "font", "Embed missing fonts", kParams_f_font_embed, 1},
+    {"font.repair", "font", "Repair fonts", kParams_f_font_repair, 1},
+    {"font.simple_to_cid", "font", "TrueType fonts to composite fonts", kParams_f_font_simple_to_cid, 1},
+    {"font.subset", "font", "Subset fonts", nullptr, 0},
+    {"font.unique_names", "font", "Unique font names", kParams_f_font_unique_names, 1},
+    {"image.crop_hidden", "image", "Cut off hidden image parts", kParams_f_image_crop_hidden, 5},
+    {"image.expand_indexed", "image", "Images without colour tables", nullptr, 0},
+    {"image.reduce_depth", "image", "Reduce to 8 bits per colour", nullptr, 0},
+    {"image.repair_jpeg2000", "image", "Repair JPEG 2000 colour descriptions", nullptr, 0},
+    {"image.soft_mask_to_mask", "image", "Soft masks to plain masks", nullptr, 0},
+    {"ink.apply_transfer_curves", "ink", "Apply transfer curves", kParams_f_ink_apply_transfer_curves, 1},
+    {"ink.set_halftone", "ink", "Set screens", kParams_f_ink_set_halftone, 2},
+    {"layer.remove", "layer", "Remove layers", kParams_f_layer_remove, 2},
+    {"layer.repair", "layer", "Repair layer settings", nullptr, 0},
+    {"link.describe", "structure", "Describe links", kParams_f_link_describe, 1},
+    {"link.from_launch", "structure", "Links instead of launch actions", nullptr, 0},
+    {"metadata.rebuild", "metadata", "Rebuild metadata", kParams_f_metadata_rebuild, 2},
+    {"metadata.set_property", "metadata", "Set a metadata property", kParams_f_metadata_set_property, 4},
+    {"objects.remove", "content", "Remove objects", kParams_f_objects_remove, 2},
+    {"objects.set", "content", "Change objects", kParams_f_objects_set, 16},
+    {"page.insert", "page", "Insert pages", kParams_f_page_insert, 4},
+    {"page.nest_boxes", "page", "Nest page boxes", kParams_f_page_nest_boxes, 1},
+    {"page.outline_boxes", "page", "Draw page boxes", kParams_f_page_outline_boxes, 6},
+    {"page.remove", "page", "Remove pages", kParams_f_page_remove, 2},
+    {"page.remove_empty", "page", "Remove empty pages", nullptr, 0},
+    {"page.scale_content", "page", "Scale page content", kParams_f_page_scale_content, 3},
+    {"page.set_user_unit", "page", "Set page scaling", kParams_f_page_set_user_unit, 3},
+    {"page.size_box", "page", "Set a page box", kParams_f_page_size_box, 11},
+    {"spot.set_look", "spot", "Set how a spot colour looks", kParams_f_spot_set_look, 2},
+    {"spot.to_process", "spot", "Spot colours to process", kParams_f_spot_to_process, 3},
+    {"structure.repair", "structure", "Repair tags", kParams_f_structure_repair, 1},
+    {"structure.set_type", "structure", "Change tag type", kParams_f_structure_set_type, 2},
+    {"text.remove_missing_glyphs", "text", "Remove missing characters", kParams_f_text_remove_missing_glyphs, 1},
 };
 
 static const OutputCodeDef kOutputCodes[] = {

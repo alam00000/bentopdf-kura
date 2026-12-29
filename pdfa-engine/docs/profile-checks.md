@@ -2351,7 +2351,7 @@ A value from an image's OPI 1.3 or 2.0 dictionary, used to swap low-resolution p
 A property of an image XObject or inline image.
 
 - Value: `text`
-- Operators: `==`, `!=`, `in`, `not_in`, `contains`, `starts_with`, `ends_with`, `matches`, `finds`, `occurs_in`
+- Operators: `==`, `!=`, `in`, `not_in`, `contains`, `starts_with`, `ends_with`, `matches`, `finds`, `occurs_in`, `<`, `<=`, `>=`, `>`
 - Applies to: object
 - References: ISO 32000-2 8.9.5; ISO 19005-2 6.2.8
 - Notes: colour_type is colour, grey, duotone or mask.
@@ -3669,6 +3669,46 @@ Sets how the document opens: layout, panels, window options and viewer preferenc
 | `hide_toolbar` | bool | empty |  |  |
 | `hide_menubar` | bool | empty |  |  |
 
+#### `document.compress_objects`: Pack small objects
+
+Chooses whether small objects are packed together in the written file.
+
+- References: ISO 32000-1 7.5.7
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `mode` | enum | `pack` | pack, none |  |
+
+#### `document.discard`: Discard parts of the document
+
+Removes whole kinds of data from the document.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `what` | list | required | javascript, actions, unsafe_actions, form_actions, external_links, open_action, embedded_files, thumbnails, private_data, web_capture, alternate_images, alternates_not_for_print, postscript, opi, xfa, form_fields, signatures, comments, annotations_except_links, multimedia, printer_marks, trap_networks, metadata, object_metadata, metadata_history, structure, standard_role_entries, bookmarks, dead_bookmarks, dead_links, unused_destinations, output_intents, page_labels, page_transitions, articles, viewports, job_tickets, halftones, halftones_not_for_print_exchange, compatibility_sections, char_sets, cid_sets, cxf, document_parts |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `document.names_to_utf8`: Names as UTF-8
+
+Writes font, colour and structure names that are not valid UTF-8 again as UTF-8.
+
+- References: ISO 19005-2 6.1.8
+
+No parameters.
+
+#### `document.set_version`: Set PDF version
+
+Writes the file with the given version number.
+
+- References: ISO 32000-1 7.5.2
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `version` | enum | `1.7` | 1.3, 1.4, 1.5, 1.6, 1.7, 2.0 |  |
+| `minimum` | bool | `false` |  | Only raise the version, never lower it. |
+
 ### Page
 
 #### `page.add_marks`: Add printer's marks
@@ -3793,6 +3833,107 @@ Sets a page box from another box, from the visible content or from printer's mar
 | `when` | enum | `always` | always, missing |  |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
+#### `page.insert`: Insert pages
+
+Inserts empty pages, or copies of pages, before or after pages.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `where` | enum | `after` | before, after |  |
+| `pages` | text | `all` |  | all, odd, even, first, last or numbers such as 1-3,7. |
+| `count` | count | `1` |  |  |
+| `duplicate` | bool | `false` |  | Insert copies of the page instead of empty ones. |
+
+#### `page.nest_boxes`: Nest page boxes
+
+Makes every page box lie inside the box around it and drops an art box beside a trim box.
+
+- References: ISO 15930-7 6.8
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `page.outline_boxes`: Draw page boxes
+
+Draws a frame along page boxes.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `boxes` | list | `trim` | media, crop, bleed, trim, art |  |
+| `line_width` | length | `0.25pt` |  |  |
+| `color` | text | `cmyk 0 100 0 0` |  |  |
+| `spot` | text | empty |  |  |
+| `layer` | text | empty |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `page.remove`: Remove pages
+
+Removes pages.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `pages` | text | `all` |  | all, odd, even, first, last or numbers such as 1-3,7. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `page.remove_empty`: Remove empty pages
+
+Removes pages that show nothing.
+
+- References: Kura
+
+No parameters.
+
+#### `page.scale_content`: Scale page content
+
+Makes the content of pages larger or smaller; the page keeps its size.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `percent` | percent | `100%` |  |  |
+| `anchor` | enum | `center` | center, lower_left, lower_right, upper_left, upper_right, left, right, top, bottom |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `page.set_user_unit`: Set page scaling
+
+Sets how large one unit of the page is.
+
+- References: ISO 32000-1 14.11.2
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `factor` | number | `1` |  |  |
+| `keep_size` | bool | `false` |  | Scale the content the other way, so that the page keeps its real size. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `page.size_box`: Set a page box
+
+Sets a page box from another box, with a given or a changed size.
+
+- References: ISO 32000-1 14.11.2
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `box` | enum | `trim` | media, crop, bleed, trim, art |  |
+| `from` | enum | `media` | media, crop, bleed, trim, art |  |
+| `anchor` | enum | `center` | center, lower_left, lower_right, upper_left, upper_right, left, right, top, bottom |  |
+| `when` | enum | `always` | always, missing |  |
+| `width` | length | `0mm` |  | 0: as wide as the other box. |
+| `height` | length | `0mm` |  | 0: as high as the other box. |
+| `add_width` | length | `0mm` |  |  |
+| `add_height` | length | `0mm` |  |  |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
 ### Page content
 
 #### `content.bring_to_front`: Bring objects to front
@@ -3803,7 +3944,7 @@ Moves selected objects to the top of the painting order.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `objects` | text | required |  |  |
+| `objects` | text | required |  | all, text, images, vector or the name of a check in the profile. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `content.fill_as_stroke`: Thin fills to strokes
@@ -3846,6 +3987,53 @@ Replaces chains of short straight segments with curves.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `content.send_to_back`: Send objects to back
+
+Moves selected objects to the bottom of the painting order.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `objects` | text | required |  | Name of a check in the profile. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `objects.remove`: Remove objects
+
+Removes the objects a check reports.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `objects` | text | required |  | Name of a check in the profile. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `objects.set`: Change objects
+
+Changes how the objects a check reports are painted.
+
+- References: ISO 32000-1 8.4
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `objects` | text | empty |  | Name of a check in the profile; the objects it reports are changed. Empty: every object. |
+| `overprint` | bool | empty |  |  |
+| `overprint_mode` | enum | empty | 0, 1 |  |
+| `fill_alpha` | number | empty |  |  |
+| `stroke_alpha` | number | empty |  |  |
+| `blend_mode` | enum | empty | Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity |  |
+| `line_width` | length | empty |  |  |
+| `line_cap` | enum | empty | butt, round, square |  |
+| `line_join` | enum | empty | miter, round, bevel |  |
+| `rendering_intent` | enum | empty | Perceptual, RelativeColorimetric, Saturation, AbsoluteColorimetric |  |
+| `smoothness` | number | empty |  |  |
+| `flatness` | number | empty |  |  |
+| `render_mode` | enum | empty | fill, stroke, fill_and_stroke, invisible |  |
+| `color` | text | empty |  | Such as cmyk 0 0 0 100, rgb 255 0 0, gray 50 or lab 50 0 0. |
+| `spot` | text | empty |  | Name of a spot colour; 'color' then describes how it looks. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 ### Colour
@@ -3911,6 +4099,7 @@ Replaces one colour by another within a tolerance.
 | `to` | text | required |  |  |
 | `tolerance` | percent | `1%` |  |  |
 | `objects` | enum | `all` | all, text, vector, images |  |
+| `spot` | text | empty |  | Paint with this spot colour; 'to' then describes how it looks. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `color.nchannel_to_devicen`: NChannel to DeviceN
@@ -4010,6 +4199,16 @@ Sets the render mode of all text, for example making invisible text visible.
 | `mode` | enum | `fill` | fill, stroke, fill_and_stroke, invisible |  |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
+#### `text.remove_missing_glyphs`: Remove missing characters
+
+Removes characters from the page that their font cannot draw. What follows them stays in place.
+
+- References: ISO 19005-2 6.2.11.8
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only_empty` | bool | `true` |  | Leave characters alone that show a stand-in shape now. |
+
 ### Fonts
 
 #### `font.rename`: Rename fonts
@@ -4031,7 +4230,56 @@ Draws text as paths; the font is no longer needed.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `only` | enum | `all` | all, truetype_to_cff |  |
+| `only` | enum | `all` | all, truetype_to_cff, truetype_differences_to_cff | truetype_to_cff keeps the text and only changes the kind of font; the differences choice does so only for fonts whose encoding has differences. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `font.embed`: Embed missing fonts
+
+Embeds fonts that the file uses but does not contain, when they are at hand.
+
+- References: ISO 32000-1 9.9
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `invisible` | bool | `false` |  | Also fonts used only for invisible text. |
+
+#### `font.repair`: Repair fonts
+
+Corrects entries of fonts that contradict the embedded font programs.
+
+- References: ISO 32000-1 9.6; ISO 19005-2 6.2.11
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `what` | list | required | lengths, names, cmap, system_info, cid_to_gid, symbolic_cmaps, encoding, encoding_name, widths, to_unicode, cid_set, char_set |  |
+
+#### `font.simple_to_cid`: TrueType fonts to composite fonts
+
+Turns embedded simple TrueType fonts into composite fonts.
+
+- References: ISO 32000-1 9.7
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only` | enum | `all` | all, differences | differences: only fonts whose encoding has differences. |
+
+#### `font.subset`: Subset fonts
+
+Removes the characters a document does not use from its embedded fonts.
+
+- References: ISO 32000-1 9.6.4
+
+No parameters.
+
+#### `font.unique_names`: Unique font names
+
+Gives fonts names that no other font in the document has.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only_clashes` | bool | `false` |  | Only fonts that share a name now. |
 
 ### Images
 
@@ -4043,9 +4291,12 @@ Reduces image resolution above a threshold.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `kind` | enum | `colour_and_grey` | colour_and_grey, colour, grey, bitmap |  |
+| `kind` | enum | `colour_and_grey` | all, colour_and_grey, colour, grey, bitmap |  |
 | `target` | resolution | `300ppi` |  |  |
 | `above` | resolution | `450ppi` |  | 1.5 times the target avoids resampling images that are only slightly over. |
+| `method` | enum | `bicubic` | average, bicubic, lanczos | How new pixels are worked out from old ones. |
+| `compression` | enum | `keep` | keep, jpeg, jpeg2000, zip, ccitt_g4 | How the smaller image is stored; keep uses the format it had. |
+| `quality` | number | `85` |  | 1 to 100, for JPEG and JPEG 2000. |
 
 #### `image.expand_filter_names`: Expand abbreviated filter names
 
@@ -4067,13 +4318,16 @@ Joins images that were cut into strips back into one image.
 
 #### `image.recompress`: Recompress images
 
-Re-encodes JPEG 2000 images as JPEG.
+Stores images with another compression.
 
 - References: Kura
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `quality` | number | `90` |  |  |
+| `compression` | enum | `jpeg` | jpeg, jpeg2000, zip, ccitt_g4, lossless | lossless is ZIP, and CCITT Group 4 for bitmaps. |
+| `from` | enum | `jpeg2000` | any, jpeg, jpeg2000, zip, ccitt_g4 | Only images stored this way now. Turning JPEG 2000 into JPEG is what older profiles expect. |
+| `kind` | enum | `all` | all, colour_and_grey, colour, grey, bitmap |  |
 
 #### `image.set_interpolation`: Image interpolation
 
@@ -4106,6 +4360,56 @@ Raises images below a threshold to the target resolution.
 |---|---|---|---|---|
 | `target` | resolution | `300ppi` |  |  |
 | `below` | resolution | `300ppi` |  |  |
+| `kind` | enum | `colour_and_grey` | all, colour_and_grey, colour, grey, bitmap |  |
+| `method` | enum | `bicubic` | average, bicubic, lanczos | How new pixels are worked out from old ones. |
+| `compression` | enum | `keep` | keep, jpeg, jpeg2000, zip, ccitt_g4 |  |
+| `quality` | number | `85` |  | 1 to 100, for JPEG and JPEG 2000. |
+
+#### `image.crop_hidden`: Cut off hidden image parts
+
+Removes the parts of images that are clipped away or lie outside a page box.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `kind` | enum | `all` | all, colour_and_grey, colour, grey, bitmap |  |
+| `margin` | length | `1mm` |  | Kept around the visible part. |
+| `box` | enum | `none` | none, media, crop, bleed, trim, art | Also cut what lies outside this page box. |
+| `min_size` | count | `32` |  | Images with a side shorter than this many pixels are left alone. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `image.expand_indexed`: Images without colour tables
+
+Writes the colours of indexed images directly.
+
+- References: ISO 32000-1 8.6.6.3
+
+No parameters.
+
+#### `image.reduce_depth`: Reduce to 8 bits per colour
+
+Turns images with 16 bits per colour into images with 8.
+
+- References: Kura
+
+No parameters.
+
+#### `image.repair_jpeg2000`: Repair JPEG 2000 colour descriptions
+
+Marks one colour description of a JPEG 2000 image as the best one.
+
+- References: ISO 19005-2 6.2.8.3
+
+No parameters.
+
+#### `image.soft_mask_to_mask`: Soft masks to plain masks
+
+Replaces soft masks that hold only fully clear and fully solid pixels by plain masks.
+
+- References: Kura
+
+No parameters.
 
 ### Layers
 
@@ -4163,19 +4467,41 @@ Renames layers or changes their state, matched by name or pattern.
 | `zoom_max` | number | empty |  |  |
 | `name_unnamed` | bool | `false` |  |  |
 | `reset_to_default` | bool | `false` |  |  |
+| `intent` | enum | empty | view, design, both |  |
+
+#### `layer.remove`: Remove layers
+
+Removes layers whose name matches, with or without what is on them.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `match` | text | required |  | Name or regular expression. |
+| `content` | enum | `remove` | remove, keep, as_shown | as_shown keeps what is visible now and removes what is hidden. |
+
+#### `layer.repair`: Repair layer settings
+
+Completes the layer settings so that every reader shows the same.
+
+- References: ISO 19005-2 6.9
+
+No parameters.
 
 ### Annotations
 
 #### `annotation.handle`: Handle annotations
 
-Removes, flattens or hides annotations by type.
+Removes, flattens or changes annotations of the given types.
 
 - References: ISO 32000-2 12.5; ISO 19005-2 6.3
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `types` | list | required |  | Annotation subtypes, or 'multimedia', 'unknown', 'all'. |
-| `action` | enum | `remove` | remove, flatten, hide, print |  |
+| `types` | list | required |  | Annotation types such as Text or Link, or all, multimedia, unknown. |
+| `except` | list | empty |  | Types that are left as they are. |
+| `action` | enum | `remove` | remove, flatten, hide, print, no_print, no_zoom, no_rotate, keep_normal_look, move_outside | keep_normal_look drops the rollover and pressed looks; move_outside moves annotations out of the bleed box. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 ### Forms
 
@@ -4187,6 +4513,18 @@ Creates appearance streams for form fields that lack them.
 
 No parameters.
 
+### Embedded files
+
+#### `attachment.repair`: Complete embedded file entries
+
+Fills in the missing names, media types and dates of embedded files.
+
+- References: ISO 32000-1 7.11.3; ISO 19005-3 6.8
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `what` | list | empty | names, types, dates | Empty: all of them. |
+
 ### Metadata
 
 #### `metadata.uncompress_xmp`: Store XMP uncompressed
@@ -4196,6 +4534,30 @@ Rewrites metadata streams without compression so other tools can read them.
 - References: ISO 19005-2 6.6.2.1
 
 No parameters.
+
+#### `metadata.rebuild`: Rebuild metadata
+
+Writes the document metadata anew after the rules of a standard, keeping what it said.
+
+- References: ISO 19005-2 6.6.2
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `rules` | enum | `pdfa2` | pdfa1, pdfa2, pdfa3, pdfa4, pdfx4, pdfx6 |  |
+| `only_if_invalid` | bool | `true` |  |  |
+
+#### `metadata.set_property`: Set a metadata property
+
+Writes one property into the document metadata.
+
+- References: ISO 16684-1
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `namespace` | text | required |  |  |
+| `prefix` | text | empty |  |  |
+| `name` | text | required |  |  |
+| `value` | text | empty |  | Empty removes the property. |
 
 ### Logical structure
 
@@ -4248,6 +4610,45 @@ Replaces custom element types by the standard types they map to.
 - References: ISO 32000-2 14.8.4
 
 No parameters.
+
+#### `link.describe`: Describe links
+
+Gives links without a description their target as description.
+
+- References: ISO 14289-1 7.18.5
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `link.from_launch`: Links instead of launch actions
+
+Turns actions that open a PDF file into links to that file.
+
+- References: ISO 19005-1 6.6.1
+
+No parameters.
+
+#### `structure.repair`: Repair tags
+
+Corrects tags that accessibility rules object to.
+
+- References: ISO 14289-1 7
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `what` | list | empty | tab_order, remove_empty, merge_headings, note_ids, id_tree, list_numbering, type_entries, label_language, language, mark_artifacts | Empty: all of them. |
+
+#### `structure.set_type`: Change tag type
+
+Gives every tag of one type another type.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `from` | text | required |  |  |
+| `to` | text | required |  |  |
 
 ### Output intents
 

@@ -1768,7 +1768,7 @@ void hashInto(QPDFCryptoImpl& h, QPDFObjectHandle o, std::set<QPDFObjGen>& seen,
     }
     std::string data;
     try {
-      auto b = o.getStreamData(qpdf_dl_generalized);
+      auto b = o.getStreamData(qpdf_dl_specialized);
       data.assign(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
     } catch (std::exception&) {
       auto b = o.getRawStreamData();
@@ -1940,7 +1940,7 @@ std::vector<std::string> scanStringEncoding(const unsigned char* d, size_t n, co
   for (QPDFObjectHandle st : streams) {
     if (!st.isStream() || (badHex && oddHex && badName)) continue;
     try {
-      auto b = st.getStreamData(qpdf_dl_generalized);
+      auto b = st.getStreamData(qpdf_dl_specialized);
       scanStrings(b->getBuffer(), b->getSize(), badHex, oddHex, badName);
     } catch (...) {
     }

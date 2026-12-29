@@ -194,7 +194,7 @@ bool bakeTransparentAppearances(Ctx& ctx, QPDFPageObjectHelper& ph) {
     QPDFObjectHandle grp = as.getDict().getKey("/Group");
     r.real = grp.isDictionary() && nameIs(grp.getKey("/S"), "/Transparency");
     scanResources(as.getDict().getKey("/Resources"), v, r);
-    if (!r.real && numOf(a.getKey("/CA"), 1.0) >= 1.0 - 1e-6) continue;
+    if (!r.real) continue;
     QPDFObjectHandle res = ph.getAttribute("/Resources", true);
     if (!res.isDictionary()) continue;
     if (!res.getKey("/XObject").isDictionary()) res.replaceKey("/XObject", QPDFObjectHandle::newDictionary());
@@ -204,16 +204,6 @@ bool bakeTransparentAppearances(Ctx& ctx, QPDFPageObjectHelper& ph) {
     if (!as.isIndirect()) as = ctx.pdf.makeIndirectObject(as);
     res.getKey("/XObject").replaceKey(name, as);
     ctx.keepWholeForms.insert(as.getObjGen());
-    double ca = numOf(a.getKey("/CA"), 1.0);
-    if (ca < 1.0 - 1e-6) {
-      if (!res.getKey("/ExtGState").isDictionary()) res.replaceKey("/ExtGState", QPDFObjectHandle::newDictionary());
-      std::string gsName = res.getUniqueResourceName("/KuraCa", baked);
-      QPDFObjectHandle gs = QPDFObjectHandle::newDictionary();
-      gs.replaceKey("/CA", QPDFObjectHandle::newReal(ca, 4));
-      gs.replaceKey("/ca", QPDFObjectHandle::newReal(ca, 4));
-      res.getKey("/ExtGState").replaceKey(gsName, gs);
-      part = "q " + gsName + " gs\n" + part + "Q\n";
-    }
     content += part;
     drop.insert(a.getObjGen());
     if (a.getKey("/Popup").isIndirect()) drop.insert(a.getKey("/Popup").getObjGen());
@@ -226,8 +216,7 @@ bool bakeTransparentAppearances(Ctx& ctx, QPDFPageObjectHelper& ph) {
     if (!(a.isIndirect() && drop.count(a.getObjGen()))) kept.appendItem(a);
   }
   page.replaceKey("/Annots", kept);
-  ph.addPageContents(QPDFObjectHandle::newStream(&ctx.pdf, "q\n"), true);
-  ph.addPageContents(QPDFObjectHandle::newStream(&ctx.pdf, "\nQ\n" + content), false);
+  drawOver(ctx, ph, content);
   ctx.redrawnPages.insert(page.getObjGen());
   ctx.issue("ANNOTATION_APPEARANCE_BAKED",
             "drew " + std::to_string(baked) + " transparent annotation appearance(s) into the page so the "
@@ -732,6 +721,46 @@ void rotatePageBoxes(QPDFObjectHandle page, int rot, double pw, double phh) {
   page.removeKey("/Rotate");
 }
 
+namespace {
+QPDFObjectHandle withoutType3Drawings(Ctx& ctx, QPDFObjectHandle fonts) {
+  QPDFObjectHandle out = fonts.shallowCopy();
+  for (const std::string& k : fonts.getKeys()) {
+    QPDFObjectHandle f = fonts.getKey(k);
+    if (!f.isDictionary() || !nameIs(f.getKey("/Subtype"), "/Type3") || !f.getKey("/CharProcs").isDictionary()) continue;
+    QPDFObjectHandle blank = f.isIndirect() && ctx.blankType3.count(f.getObjGen()) ? ctx.blankType3[f.getObjGen()] : QPDFObjectHandle();
+    if (!blank.isInitialized()) {
+      QPDFObjectHandle procs = f.getKey("/CharProcs").shallowCopy();
+      for (const std::string& g : procs.getKeys()) {
+        double w = std::max(0.0, type3ProcWidth(procs.getKey(g)));
+        procs.replaceKey(g, ctx.pdf.makeIndirectObject(QPDFObjectHandle::newStream(&ctx.pdf, fmtFixed(w, 4) + " 0 d0")));
+      }
+      blank = f.shallowCopy();
+      blank.replaceKey("/CharProcs", procs);
+      blank.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
+      blank = ctx.pdf.makeIndirectObject(blank);
+      if (f.isIndirect()) ctx.blankType3[f.getObjGen()] = blank;
+    }
+    out.replaceKey(k, blank);
+  }
+  return out;
+}
+
+void drawMissingLooks(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages) {
+  static const std::set<std::string> left = {"/Link", "/Popup", "/Widget"};
+  for (size_t p = 0; p < pages.size(); ++p) {
+    PageScope scope(ctx, static_cast<int>(p) + 1);
+    QPDFObjectHandle annots = pages[p].getObjectHandle().getKey("/Annots");
+    for (int i = 0; annots.isArray() && i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle a = annots.getArrayItem(i);
+      if (!a.isDictionary() || a.getKey("/AP").isDictionary() || left.count(nameOf(a.getKey("/Subtype")))) continue;
+      long long flags = static_cast<long long>(numOf(a.getKey("/F"), 0));
+      if ((flags & (an_invisible | an_hidden | an_no_view)) || (ctx.isX() && !(flags & an_print))) continue;
+      if (drawAnnotLook(ctx, a)) ctx.issue("APPEARANCE_ADDED", "drew the look of a " + nameOf(a.getKey("/Subtype")) + " annotation that had none", true);
+    }
+  }
+}
+}
+
 bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool preserveText,
                        double dpi) {
   int w = 0, h = 0;
@@ -778,7 +807,7 @@ bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool p
     QPDFObjectHandle oldRes = ph.getAttribute("/Resources", true);
     if (oldRes.isDictionary() && oldRes.getKey("/Font").isDictionary()) {
       text = invisibleTextLayer(ph, runs);
-      if (runs) fonts = oldRes.getKey("/Font");
+      if (runs) fonts = withoutType3Drawings(ctx, oldRes.getKey("/Font"));
     }
   }
 
@@ -1291,7 +1320,7 @@ void fixImage(Ctx& ctx, QPDFObjectHandle image, int depth, bool asMask) {
         raw.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
       } catch (...) {
       }
-      if (!raw.empty() && (!jpxPdfaConformant(raw, d.hasKey("/ColorSpace"), ctx.isA()) ||
+      if (!raw.empty() && (!jpxPdfaConformant(raw, d.hasKey("/ColorSpace"), ctx.isA(), ctx.pdf20Print()) ||
                            (ctx.isX() && !ctx.pdf20Print() && !jpxPrintDepthOk(raw)))) {
         if (!transcodeJpxImage(ctx, image, false)) return;
         if (ctx.opt.verifyOnly && nameIs(d.getKey("/Filter"), "/JPXDecode"))
@@ -1355,6 +1384,7 @@ void fixResources(Ctx& ctx, QPDFObjectHandle res, Visited& visited, bool flatten
   if (xod.isDictionary()) {
     for (const std::string& k : xod.getKeys()) {
       QPDFObjectHandle xo = xod.getKey(k);
+      if (ctx.isX() && !ctx.opt.verifyOnly && !xo.isStream()) xod.removeKey(k);
       if (!xo.isStream() || unusedHere(xo)) continue;
       if (!visited.enter(xo)) continue;
       QPDFObjectHandle d = xo.getDict();
@@ -1370,6 +1400,9 @@ void fixResources(Ctx& ctx, QPDFObjectHandle res, Visited& visited, bool flatten
       } else if (subtype == "/PS" && !(ctx.opt.verifyOnly && ctx.isA() && ctx.part >= 4)) {
         xod.removeKey(k);
         ctx.issue("POSTSCRIPT_XOBJECT_REMOVED", "removed PostScript XObject " + k, true);
+      } else if (ctx.isX() && !ctx.opt.verifyOnly && subtype != "/Form" && subtype != "/PS") {
+        xod.removeKey(k);
+        ctx.issue("XOBJECT_REMOVED", "removed the resource " + k + ", which is neither a form nor an image", true);
       } else if (subtype == "/Form") {
         QPDFObjectHandle bb = d.getKey("/BBox");
         bool bbOk = bb.isArray() && bb.getArrayNItems() == 4;
@@ -1828,12 +1861,13 @@ bool numberBox(QPDFObjectHandle b, double out[4]) {
   return true;
 }
 
-bool overlapsFinishedArea(QPDFPageObjectHelper ph, QPDFObjectHandle annot) {
+bool overlapsFinishedArea(QPDFPageObjectHelper ph, QPDFObjectHandle annot, bool withBleed) {
   double r[4], a[4];
   if (!numberBox(annot.getKey("/Rect"), r)) return false;
   QPDFObjectHandle page = ph.getObjectHandle();
   bool found = false;
   for (const char* k : {"/BleedBox", "/TrimBox", "/ArtBox"}) {
+    if (!withBleed && k[1] == 'B') continue;
     if (numberBox(page.getKey(k), a)) {
       found = true;
       if (r[0] < a[2] && r[2] > a[0] && r[1] < a[3] && r[3] > a[1]) return true;
@@ -1845,6 +1879,7 @@ bool overlapsFinishedArea(QPDFPageObjectHelper ph, QPDFObjectHandle annot) {
 }
 
 bool trapNetUsable(QPDFObjectHandle annot) {
+  if (!QPDFAnnotationObjectHelper(annot).getAppearanceStream("/N").isStream()) return false;
   bool modified = annot.hasKey("/LastModified");
   bool versioned = annot.getKey("/Version").isArray() && annot.getKey("/AnnotStates").isArray();
   return modified != versioned;
@@ -1881,13 +1916,67 @@ bool trapNetModelMismatch(Ctx& ctx, QPDFObjectHandle annot) {
   return pcm != "/DeviceN" && pcm != "/DeviceRGBK" && pcm != "/DeviceCMY";
 }
 
-bool bakeAnnotationIntoPage(Ctx& ctx, QPDFPageObjectHelper& ph, QPDFObjectHandle a, const std::string& subtype) {
+}
+
+namespace {
+class OpenCounter : public QPDFObjectHandle::ParserCallbacks {
+ public:
+  int saved = 0, lowest = 0, marked = 0;
+  bool text = false;
+  void handleObject(QPDFObjectHandle o) override {
+    if (!o.isOperator()) return;
+    const std::string op = o.getOperatorValue();
+    if (op == "q") ++saved;
+    else if (op == "Q") lowest = std::min(lowest, --saved);
+    else if (op == "BT") text = true;
+    else if (op == "ET") text = false;
+    else if (op == "BMC" || op == "BDC") ++marked;
+    else if (op == "EMC" && marked > 0) --marked;
+  }
+  void handleEOF() override {}
+};
+}
+
+void drawOver(Ctx& ctx, QPDFPageObjectHelper& ph, const std::string& content) {
+  OpenCounter open;
+  try {
+    ph.parseContents(&open);
+  } catch (...) {
+    open = OpenCounter();
+  }
+  std::string before, after = open.text ? "\nET" : "";
+  for (int i = open.lowest; i <= 0; ++i) before += "q\n";
+  for (int i = 0; i < open.marked; ++i) after += "\nEMC";
+  for (int i = open.lowest; i <= open.saved; ++i) after += "\nQ";
+  ph.addPageContents(QPDFObjectHandle::newStream(&ctx.pdf, before), true);
+  ph.addPageContents(QPDFObjectHandle::newStream(&ctx.pdf, after + "\n" + content), false);
+}
+
+void dropMismatchedTrapNets(Ctx& ctx) {
+  int dropped = 0;
+  for (auto& ph : QPDFPageDocumentHelper(ctx.pdf).getAllPages()) {
+    QPDFObjectHandle annots = ph.getObjectHandle().getKey("/Annots");
+    for (int i = annots.isArray() ? annots.getArrayNItems() - 1 : -1; i >= 0; --i) {
+      QPDFObjectHandle a = annots.getArrayItem(i);
+      if (!a.isDictionary() || !nameIs(a.getKey("/Subtype"), "/TrapNet") || !trapNetModelMismatch(ctx, a)) continue;
+      annots.eraseItem(i);
+      ++dropped;
+    }
+  }
+  if (dropped) {
+    ctx.issue("ANNOTATION_REMOVED", "removed " + std::to_string(dropped) + " trap network annotation(s) made for another colour model than the output intent", true);
+  }
+}
+
+namespace {
+bool bakeAnnotationIntoPage(Ctx& ctx, QPDFPageObjectHelper& ph, QPDFObjectHandle a, std::string& baked) {
   long long flags = a.getKey("/F").isInteger() ? a.getKey("/F").getIntValue() : 0;
   if (flags & (an_invisible | an_hidden | an_no_view)) return false;
   QPDFObjectHandle page = ph.getObjectHandle();
   QPDFObjectHandle res = ph.getAttribute("/Resources", true);
   if (!res.isDictionary()) return false;
   std::string content;
+  if (!a.getKey("/AP").isDictionary() && (flags & an_print)) drawAnnotLook(ctx, a);
   QPDFAnnotationObjectHelper aoh(a);
   if (aoh.getAppearanceStream("/N").isStream()) {
     if (!res.getKey("/XObject").isDictionary()) res.replaceKey("/XObject", QPDFObjectHandle::newDictionary());
@@ -1900,40 +1989,9 @@ bool bakeAnnotationIntoPage(Ctx& ctx, QPDFPageObjectHelper& ph, QPDFObjectHandle
       if (!apn.getDict().getKey("/Resources").isDictionary()) apn.getDict().replaceKey("/Resources", QPDFObjectHandle::newDictionary());
       res.getKey("/XObject").replaceKey(name, apn);
     }
-  } else if (subtype == "/Polygon" || subtype == "/PolyLine") {
-    QPDFObjectHandle v = a.getKey("/Vertices");
-    QPDFObjectHandle c = a.getKey("/C");
-    if (!v.isArray() || v.getArrayNItems() < 4 || !c.isArray()) return false;
-    auto colour = [](QPDFObjectHandle arr, bool stroke) {
-      std::string s;
-      for (int i = 0; i < arr.getArrayNItems(); ++i) s += std::to_string(arr.getArrayItem(i).getNumericValue()) + " ";
-      int n = arr.getArrayNItems();
-      if (n == 1) return s + (stroke ? "G\n" : "g\n");
-      if (n == 3) return s + (stroke ? "RG\n" : "rg\n");
-      if (n == 4) return s + (stroke ? "K\n" : "k\n");
-      return std::string();
-    };
-    std::string sc = colour(c, true);
-    if (sc.empty()) return false;
-    double w = 1;
-    QPDFObjectHandle bs = a.getKey("/BS");
-    if (bs.isDictionary() && bs.getKey("/W").isNumber()) w = bs.getKey("/W").getNumericValue();
-    else if (a.getKey("/Border").isArray() && a.getKey("/Border").getArrayNItems() >= 3 && a.getKey("/Border").getArrayItem(2).isNumber())
-      w = a.getKey("/Border").getArrayItem(2).getNumericValue();
-    if (w <= 0) return false;
-    std::string path;
-    for (int i = 0; i + 1 < v.getArrayNItems(); i += 2) {
-      if (!v.getArrayItem(i).isNumber() || !v.getArrayItem(i + 1).isNumber()) return false;
-      path += std::to_string(v.getArrayItem(i).getNumericValue()) + " " + std::to_string(v.getArrayItem(i + 1).getNumericValue()) + (i ? " l\n" : " m\n");
-    }
-    bool closed = subtype == "/Polygon";
-    std::string fc = closed && a.getKey("/IC").isArray() ? colour(a.getKey("/IC"), false) : std::string();
-    content = "q\n" + sc + fc + std::to_string(w) + " w 1 j\n" + path + (closed ? (fc.empty() ? "s\n" : "b\n") : "S\n") + "Q\n";
   }
-  if (content.empty()) return false;
-  ph.addPageContents(QPDFObjectHandle::newStream(&ctx.pdf, "q\n"), true);
-  ph.addPageContents(QPDFObjectHandle::newStream(&ctx.pdf, "\nQ\n" + content), false);
-  return true;
+  baked += content;
+  return !content.empty();
 }
 
 void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
@@ -1941,7 +1999,8 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
   if (!annots.isArray()) return;
   QPDFPageObjectHelper ph(page);
   QPDFObjectHandle kept = QPDFObjectHandle::newArray();
-  bool removedAny = false;
+  bool removedAny = false, moved = false;
+  std::string baked;
   for (int i = 0; i < annots.getArrayNItems(); ++i) {
     QPDFObjectHandle a = annots.getArrayItem(i);
     if (!a.isDictionary()) {
@@ -1959,7 +2018,7 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
         acceptable = printable && known && QPDFAnnotationObjectHelper(a).getAppearanceStream("/N").isStream();
       } else {
         static const std::set<std::string> media = {"/3D", "/Movie", "/Sound", "/Screen", "/RichMedia"};
-        acceptable = !media.count(subtype) && !overlapsFinishedArea(ph, a);
+        acceptable = !media.count(subtype) && !overlapsFinishedArea(ph, a, true);
         if (acceptable) {
           QPDFObjectHandle act = a.getKey("/A");
           if (act.isDictionary() && !actionAllowed(ctx, act)) {
@@ -1977,7 +2036,7 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
       }
     }
     if (annotForbidden(ctx, a, subtype)) {
-      if (!ctx.opt.verifyOnly && bakeAnnotationIntoPage(ctx, ph, a, subtype)) {
+      if (!ctx.opt.verifyOnly && bakeAnnotationIntoPage(ctx, ph, a, baked)) {
         ctx.issue("ANNOTATION_DRAWN_INTO_PAGE", "drew the visible appearance of a " + subtype +
                   " annotation into the page content before removing the annotation", true);
       }
@@ -1985,7 +2044,7 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
       removedAny = true;
       continue;
     }
-    if (ctx.isX() && subtype == "/PrinterMark" && overlapsFinishedArea(ph, a)) {
+    if (ctx.isX() && subtype == "/PrinterMark" && overlapsFinishedArea(ph, a, false)) {
       ctx.issue("ANNOTATION_REMOVED", "removed a printer's mark annotation that lies on the finished page area", true);
       removedAny = true;
       continue;
@@ -1996,7 +2055,27 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
         removedAny = true;
         continue;
       }
-      if (a.hasKey("/FontFauxing")) {
+      if (i + 1 < annots.getArrayNItems()) {
+        if (!ctx.opt.verifyOnly) {
+          for (int k = i + 1; k < annots.getArrayNItems(); ++k) moved = moved || nameIs(annots.getArrayItem(k).getKey("/Subtype"), "/TrapNet");
+          if (!moved) {
+            annots.appendItem(a);
+            ctx.issue("ANNOTATION_ORDER_FIXED", "moved the trap network annotation to the end of the page's annotations", true);
+            removedAny = true;
+            continue;
+          }
+        }
+        ctx.issue("ANNOTATION_REMOVED", "removed a trap network annotation that is not the last annotation of its page", true);
+        removedAny = true;
+        continue;
+      }
+      if (!a.getKey("/F").isInteger() || a.getKey("/F").getIntValue() != (an_print | an_read_only) || !a.getKey("/AS").isName()) {
+        a.replaceKey("/F", QPDFObjectHandle::newInteger(an_print | an_read_only));
+        if (!a.getKey("/AS").isName()) a.replaceKey("/AS", QPDFObjectHandle::newName("/N"));
+        ctx.issue("ANNOTATION_FLAGS_FIXED", "set the flags and the appearance state a trap network annotation must have", true);
+      }
+      QPDFObjectHandle fauxing = a.getKey("/FontFauxing");
+      if (!fauxing.isNull() && !(fauxing.isArray() && fauxing.getArrayNItems() == 0)) {
         a.removeKey("/FontFauxing");
         ctx.issue("TRAPNET_FONT_SUBSTITUTION_REMOVED", "removed the font substitution list from a trap network annotation", true);
       }
@@ -2005,6 +2084,7 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
     kept.appendItem(a);
   }
   if (removedAny) page.replaceKey("/Annots", kept);
+  if (!baked.empty()) drawOver(ctx, ph, baked);
 }
 }
 
@@ -2036,7 +2116,7 @@ std::set<std::string> drawnNames(QPDFObjectHandle st) {
   std::set<std::string> names;
   std::string data;
   try {
-    auto buf = st.getStreamData(qpdf_dl_generalized);
+    auto buf = st.getStreamData(qpdf_dl_specialized);
     data.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
   } catch (...) {
     return names;
@@ -2106,6 +2186,50 @@ void cutResourceCycles(Ctx& ctx, QPDFObjectHandle res, const std::set<std::strin
 }
 }
 
+void setAsideNonPrinting(Ctx& ctx) {
+  std::vector<QPDFObjectHandle> looks;
+  std::set<QPDFObjGen> lookHolders;
+  std::vector<QPDFObjectHandle> holders;
+  for (auto& ph : QPDFPageDocumentHelper(ctx.pdf).getAllPages()) {
+    QPDFObjectHandle annots = ph.getObjectHandle().getKey("/Annots");
+    for (int i = 0; annots.isArray() && i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle a = annots.getArrayItem(i);
+      double r[4];
+      if (!a.isDictionary() || !a.isIndirect() || !a.getKey("/AP").isDictionary()) continue;
+      std::string subtype = nameOf(a.getKey("/Subtype"));
+      if (subtype == "/TrapNet" || subtype == "/PrinterMark") continue;
+      if (!numberBox(a.getKey("/Rect"), r) || overlapsFinishedArea(ph, a, true)) continue;
+      looks.push_back(a.getKey("/AP"));
+      holders.push_back(a);
+      lookHolders.insert(a.getObjGen());
+    }
+  }
+  if (looks.empty()) return;
+  auto reach = [&](std::vector<QPDFObjectHandle> stack, std::set<QPDFObjGen>& seen, bool skipLooks) {
+    while (!stack.empty()) {
+      QPDFObjectHandle o = stack.back();
+      stack.pop_back();
+      if (o.isIndirect() && !seen.insert(o.getObjGen()).second) continue;
+      bool holder = skipLooks && o.isIndirect() && lookHolders.count(o.getObjGen());
+      if (o.isArray()) {
+        for (int i = 0; i < o.getArrayNItems(); ++i) stack.push_back(o.getArrayItem(i));
+      } else if (o.isStream() || o.isDictionary()) {
+        QPDFObjectHandle d = o.isStream() ? o.getDict() : o;
+        for (const std::string& k : d.getKeys()) {
+          if (!(holder && k == "/AP")) stack.push_back(d.getKey(k));
+        }
+      }
+    }
+  };
+  std::set<QPDFObjGen> printed, aside;
+  reach({ctx.pdf.getTrailer()}, printed, true);
+  reach(looks, aside, false);
+  for (QPDFObjectHandle a : holders) a.removeKey("/AP");
+  for (QPDFObjGen og : aside) {
+    if (og.isIndirect() && !printed.count(og)) ctx.pdf.replaceObject(og, QPDFObjectHandle::newNull());
+  }
+}
+
 void passPages(Ctx& ctx) {
   QPDFPageDocumentHelper dh(ctx.pdf);
   std::vector<QPDFPageObjectHelper> pages = dh.getAllPages();
@@ -2127,6 +2251,8 @@ void passPages(Ctx& ctx) {
                 "the repeated drawing was replaced by an empty one", true);
     }
   }
+
+  if (!ctx.opt.verifyOnly) drawMissingLooks(ctx, pages);
 
   if (ctx.opt.rasterizeAllPages || !ctx.opt.rasterPages.empty()) {
     if (!ctx.opt.rasterizePage) {
@@ -2264,6 +2390,8 @@ void passPages(Ctx& ctx) {
     }
     fixResources(ctx, page.getKey("/Resources"), visited, flatten);
     if (ctx.failed()) return;
+    QPDFObjectHandle drawn = page.getKey("/Resources").isDictionary() ? page.getKey("/Resources").getKey("/XObject") : QPDFObjectHandle::newNull();
+    std::set<std::string> drawnBefore = drawn.isDictionary() ? drawn.getKeys() : std::set<std::string>();
     fixPageAnnotations(ctx, page);
     if (tPageUse && ctx.isA() && ctx.part >= 4 && kuraPageNoA == 1 && use.glyphUndefined) {
       ctx.issue("DANGLING_REFS_REMOVED", "a Type 3 glyph description names a resource that no resource dictionary defines", true);
@@ -2275,23 +2403,25 @@ void passPages(Ctx& ctx) {
         }
       }
     }
+    std::vector<QPDFObjectHandle> looks;
+    drawn = page.getKey("/Resources").isDictionary() ? page.getKey("/Resources").getKey("/XObject") : QPDFObjectHandle::newNull();
+    for (const std::string& k : drawn.isDictionary() ? drawn.getKeys() : std::set<std::string>()) {
+      if (!drawnBefore.count(k) && drawn.getKey(k).isStream()) looks.push_back(drawn.getKey(k));
+    }
     QPDFObjectHandle annots = page.getKey("/Annots");
-    if (annots.isArray()) {
-      for (int i = 0; i < annots.getArrayNItems(); ++i) {
-        QPDFObjectHandle a = annots.getArrayItem(i);
-        if (!a.isDictionary()) continue;
-        std::vector<QPDFObjectHandle> streams = normalAppearanceStreams(a);
-        for (QPDFObjectHandle s : streams) {
-          QPDFObjectHandle d = s.getDict();
-          if (ctx.pdf14Target() && d.getKey("/Group").isDictionary() &&
-              nameIs(d.getKey("/Group").getKey("/S"), "/Transparency")) {
-            d.removeKey("/Group");
-            ctx.issue("TRANSPARENCY_GROUP_REMOVED", "removed transparency group from appearance", true);
-          }
-          fixResources(ctx, d.getKey("/Resources"), visited, flatten);
-          if (ctx.failed()) return;
-        }
+    for (int i = 0; annots.isArray() && i < annots.getArrayNItems(); ++i) {
+      if (!annots.getArrayItem(i).isDictionary()) continue;
+      for (QPDFObjectHandle s : normalAppearanceStreams(annots.getArrayItem(i))) looks.push_back(s);
+    }
+    for (QPDFObjectHandle s : looks) {
+      QPDFObjectHandle d = s.getDict();
+      if (ctx.pdf14Target() && d.getKey("/Group").isDictionary() &&
+          nameIs(d.getKey("/Group").getKey("/S"), "/Transparency")) {
+        d.removeKey("/Group");
+        ctx.issue("TRANSPARENCY_GROUP_REMOVED", "removed transparency group from appearance", true);
       }
+      fixResources(ctx, d.getKey("/Resources"), visited, flatten);
+      if (ctx.failed()) return;
     }
   }
 }

@@ -14,10 +14,10 @@ if(NOT EMSCRIPTEN)
 endif()
 
 set(KURA_HB_DIR ${PDFA_TP}/harfbuzz/src CACHE PATH "HarfBuzz source directory (the src/ folder of a HarfBuzz checkout)")
-if(NOT EXISTS ${KURA_HB_DIR}/harfbuzz.cc)
+if(NOT EXISTS ${KURA_HB_DIR}/harfbuzz-subset.cc)
   message(FATAL_ERROR "HarfBuzz source not found at ${KURA_HB_DIR}; set KURA_HB_DIR")
 endif()
-add_library(kura_harfbuzz STATIC ${KURA_HB_DIR}/harfbuzz.cc)
+add_library(kura_harfbuzz STATIC ${KURA_HB_DIR}/harfbuzz-subset.cc)
 target_include_directories(kura_harfbuzz SYSTEM PUBLIC ${KURA_HB_DIR})
 target_compile_definitions(kura_harfbuzz PRIVATE HB_NO_MT HB_NO_PRAGMA_GCC_DIAGNOSTIC_ERROR)
 set_target_properties(kura_harfbuzz PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
@@ -28,12 +28,16 @@ endif()
 add_library(pdfa_core STATIC
   src/engine.cpp
   src/analyze.cpp
+  src/annot_look.cpp
   src/outline.cpp
   src/profile.cpp
   src/profile_parse.cpp
   src/report_json.cpp
   src/check_registry.cpp
   src/profile_fixups.cpp
+  src/profile_fixups_more.cpp
+  src/image_fixups.cpp
+  src/xmpedit.cpp
   src/profile_scan.cpp
   src/profile_eval.cpp
   src/profile_eval_obj.cpp

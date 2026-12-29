@@ -455,7 +455,7 @@ int artifactMarkUntagged(Ctx& ctx) {
     }
     for (QPDFObjectHandle s : streams) {
       try {
-        s.getStreamData(qpdf_dl_generalized);
+        s.getStreamData(qpdf_dl_specialized);
       } catch (...) {
         decodable = false;
       }
@@ -528,5 +528,110 @@ void passSemanticRepair(Ctx& ctx, bool mergeHeadings) {
                   "structure tree is presentation-only for assistive technology)",
               true);
   }
+}
+
+namespace {
+int removeEmptyElems(Ctx& ctx, const std::vector<QPDFObjectHandle>& elems) {
+  static const std::set<std::string> kinds = {"/P", "/H", "/H1", "/H2", "/H3", "/H4", "/H5", "/H6", "/Span", "/Quote", "/BlockQuote", "/Lbl", "/LBody", "/LI", "/L", "/Div", "/Sect", "/NonStruct"};
+  std::set<QPDFObjGen> gone;
+  int n = 0;
+  for (auto it = elems.rbegin(); it != elems.rend(); ++it) {
+    QPDFObjectHandle e = *it, k = e.getKey("/K");
+    if (k.isArray()) {
+      for (int i = k.getArrayNItems() - 1; i >= 0; --i)
+        if (k.getArrayItem(i).isNull() || (k.getArrayItem(i).isIndirect() && gone.count(k.getArrayItem(i).getObjGen()))) k.eraseItem(i);
+      if (k.getArrayNItems() == 0) e.removeKey("/K");
+    } else if (k.isIndirect() && gone.count(k.getObjGen())) {
+      e.removeKey("/K");
+    }
+    if (!e.isIndirect() || !e.getKey("/K").isNull() || e.hasKey("/ActualText") || e.hasKey("/Alt") || !kinds.count(nameOf(e.getKey("/S")))) continue;
+    gone.insert(e.getObjGen());
+    ++n;
+  }
+  QPDFObjectHandle str = ctx.pdf.getRoot().getKey("/StructTreeRoot"), top = str.getKey("/K");
+  if (top.isArray()) {
+    for (int i = top.getArrayNItems() - 1; i >= 0; --i)
+      if (top.getArrayItem(i).isIndirect() && gone.count(top.getArrayItem(i).getObjGen())) top.eraseItem(i);
+  } else if (top.isIndirect() && gone.count(top.getObjGen())) {
+    str.removeKey("/K");
+  }
+  return n;
+}
+}
+
+void repairStructure(Ctx& ctx, const std::vector<std::string>& what, std::vector<std::string>& done) {
+  std::set<std::string> want(what.begin(), what.end());
+  auto on = [&](const char* k) { return want.count(k) != 0; };
+  auto count = [&](int n, const std::string& before, const std::string& one, const std::string& many) {
+    if (n) done.push_back(before + std::to_string(n) + " " + (n == 1 ? one : many));
+  };
+  QPDFObjectHandle root = ctx.pdf.getRoot(), str = root.getKey("/StructTreeRoot");
+  if (on("tab_order")) {
+    int n = 0;
+    for (auto& ph : QPDFPageDocumentHelper(ctx.pdf).getAllPages()) {
+      QPDFObjectHandle page = ph.getObjectHandle(), annots = page.getKey("/Annots");
+      if (!annots.isArray() || !annots.getArrayNItems() || nameIs(page.getKey("/Tabs"), "/S")) continue;
+      page.replaceKey("/Tabs", QPDFObjectHandle::newName("/S"));
+      ++n;
+    }
+    count(n, "set the tab order of ", "page to follow the tags", "pages to follow the tags");
+  }
+  if (!str.isDictionary()) return;
+  std::vector<QPDFObjectHandle> elems;
+  Visited seen;
+  collectElems(str.getKey("/K"), seen, elems);
+  if (elems.empty()) return;
+  if (on("remove_empty")) {
+    int n = removeEmptyElems(ctx, elems);
+    count(n, "removed ", "empty tag", "empty tags");
+    elems.clear();
+    Visited again;
+    collectElems(str.getKey("/K"), again, elems);
+  }
+  if (on("merge_headings")) count(mergeAdjacentHeadings(ctx, elems), "joined ", "heading that was split in two", "headings that were split in two");
+  if (on("note_ids")) {
+    int n = ensureNoteIds(ctx, elems);
+    count(n, "gave an ID to ", "note", "notes");
+    if (n) rebuildIdTree(ctx, elems);
+  }
+  if (on("id_tree") && rebuildIdTree(ctx, elems)) done.push_back("rebuilt the list of tag IDs");
+  if (on("list_numbering")) count(setListNumbering(ctx, elems), "set the kind of numbering of ", "list", "lists");
+  if (on("type_entries")) {
+    int n = 0;
+    for (QPDFObjectHandle e : elems) {
+      if (nameIs(e.getKey("/Type"), "/StructElem")) continue;
+      e.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+      ++n;
+    }
+    count(n, "added the type entry to ", "tag", "tags");
+  }
+  if (on("label_language")) {
+    int n = 0;
+    for (QPDFObjectHandle e : elems) {
+      if (!nameIs(e.getKey("/S"), "/LI")) continue;
+      QPDFObjectHandle kids = e.getKey("/K"), lang = e.getKey("/Lang"), label = QPDFObjectHandle::newNull();
+      for (int i = 0; kids.isArray() && i < kids.getArrayNItems(); ++i) {
+        QPDFObjectHandle kid = kids.getArrayItem(i);
+        if (!isStructElem(kid)) continue;
+        if (nameIs(kid.getKey("/S"), "/Lbl")) label = kid;
+        if (nameIs(kid.getKey("/S"), "/LBody") && !lang.isString()) lang = kid.getKey("/Lang");
+      }
+      if (!label.isDictionary() || !lang.isString() || label.hasKey("/Lang")) continue;
+      label.replaceKey("/Lang", QPDFObjectHandle::newUnicodeString(lang.getUTF8Value()));
+      ++n;
+    }
+    count(n, "gave the language of its item to ", "list label", "list labels");
+  }
+  if (on("language") && (!root.getKey("/Lang").isString() || root.getKey("/Lang").getStringValue().empty())) {
+    std::map<std::string, int> langs;
+    for (QPDFObjectHandle e : elems)
+      if (e.getKey("/Lang").isString() && !e.getKey("/Lang").getUTF8Value().empty()) ++langs[e.getKey("/Lang").getUTF8Value()];
+    auto best = std::max_element(langs.begin(), langs.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    if (best != langs.end()) {
+      root.replaceKey("/Lang", QPDFObjectHandle::newUnicodeString(best->first));
+      done.push_back("set the document language to " + best->first + ", taken from the tags");
+    }
+  }
+  if (on("mark_artifacts")) count(artifactMarkUntagged(ctx), "marked ", "untagged piece of content as decoration", "untagged pieces of content as decoration");
 }
 }

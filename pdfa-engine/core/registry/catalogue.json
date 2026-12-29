@@ -3954,7 +3954,11 @@
         "ends_with",
         "matches",
         "finds",
-        "occurs_in"
+        "occurs_in",
+        "<",
+        "<=",
+        ">=",
+        ">"
       ],
       "params": [
         {
@@ -8025,13 +8029,18 @@
       "id": "annotation.handle",
       "group": "annotation",
       "title": "Handle annotations",
-      "description": "Removes, flattens or hides annotations by type.",
+      "description": "Removes, flattens or changes annotations of the given types.",
       "params": [
         {
           "name": "types",
           "type": "list",
           "required": true,
-          "description": "Annotation subtypes, or 'multimedia', 'unknown', 'all'."
+          "description": "Annotation types such as Text or Link, or all, multimedia, unknown."
+        },
+        {
+          "name": "except",
+          "type": "list",
+          "description": "Types that are left as they are."
         },
         {
           "name": "action",
@@ -8040,9 +8049,21 @@
             "remove",
             "flatten",
             "hide",
-            "print"
+            "print",
+            "no_print",
+            "no_zoom",
+            "no_rotate",
+            "keep_normal_look",
+            "move_outside"
           ],
-          "default": "remove"
+          "default": "remove",
+          "description": "keep_normal_look drops the rollover and pressed looks; move_outside moves annotations out of the bleed box."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
         }
       ],
       "standards": [
@@ -8269,6 +8290,11 @@
           "default": "all"
         },
         {
+          "name": "spot",
+          "type": "text",
+          "description": "Paint with this spot colour; 'to' then describes how it looks."
+        },
+        {
           "name": "only_where",
           "type": "list",
           "default_reason": "Empty: every page.",
@@ -8366,7 +8392,8 @@
         {
           "name": "objects",
           "type": "text",
-          "required": true
+          "required": true,
+          "description": "all, text, images, vector or the name of a check in the profile."
         },
         {
           "name": "only_where",
@@ -8656,9 +8683,17 @@
           "type": "enum",
           "enum": [
             "all",
-            "truetype_to_cff"
+            "truetype_to_cff",
+            "truetype_differences_to_cff"
           ],
-          "default": "all"
+          "default": "all",
+          "description": "truetype_to_cff keeps the text and only changes the kind of font; the differences choice does so only for fonts whose encoding has differences."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
         }
       ],
       "standards": [
@@ -8781,6 +8816,7 @@
           "name": "kind",
           "type": "enum",
           "enum": [
+            "all",
             "colour_and_grey",
             "colour",
             "grey",
@@ -8798,6 +8834,36 @@
           "type": "resolution",
           "default": "450ppi",
           "default_reason": "1.5 times the target avoids resampling images that are only slightly over."
+        },
+        {
+          "name": "method",
+          "type": "enum",
+          "enum": [
+            "average",
+            "bicubic",
+            "lanczos"
+          ],
+          "default": "bicubic",
+          "description": "How new pixels are worked out from old ones."
+        },
+        {
+          "name": "compression",
+          "type": "enum",
+          "enum": [
+            "keep",
+            "jpeg",
+            "jpeg2000",
+            "zip",
+            "ccitt_g4"
+          ],
+          "default": "keep",
+          "description": "How the smaller image is stored; keep uses the format it had."
+        },
+        {
+          "name": "quality",
+          "type": "number",
+          "default": 85,
+          "description": "1 to 100, for JPEG and JPEG 2000."
         }
       ],
       "standards": [
@@ -8835,12 +8901,51 @@
       "id": "image.recompress",
       "group": "image",
       "title": "Recompress images",
-      "description": "Re-encodes JPEG 2000 images as JPEG.",
+      "description": "Stores images with another compression.",
       "params": [
         {
           "name": "quality",
           "type": "number",
           "default": 90
+        },
+        {
+          "name": "compression",
+          "type": "enum",
+          "enum": [
+            "jpeg",
+            "jpeg2000",
+            "zip",
+            "ccitt_g4",
+            "lossless"
+          ],
+          "default": "jpeg",
+          "description": "lossless is ZIP, and CCITT Group 4 for bitmaps."
+        },
+        {
+          "name": "from",
+          "type": "enum",
+          "enum": [
+            "any",
+            "jpeg",
+            "jpeg2000",
+            "zip",
+            "ccitt_g4"
+          ],
+          "default": "jpeg2000",
+          "default_reason": "Turning JPEG 2000 into JPEG is what older profiles expect.",
+          "description": "Only images stored this way now."
+        },
+        {
+          "name": "kind",
+          "type": "enum",
+          "enum": [
+            "all",
+            "colour_and_grey",
+            "colour",
+            "grey",
+            "bitmap"
+          ],
+          "default": "all"
         }
       ],
       "standards": [
@@ -8904,6 +9009,47 @@
           "name": "below",
           "type": "resolution",
           "default": "300ppi"
+        },
+        {
+          "name": "kind",
+          "type": "enum",
+          "enum": [
+            "all",
+            "colour_and_grey",
+            "colour",
+            "grey",
+            "bitmap"
+          ],
+          "default": "colour_and_grey"
+        },
+        {
+          "name": "method",
+          "type": "enum",
+          "enum": [
+            "average",
+            "bicubic",
+            "lanczos"
+          ],
+          "default": "bicubic",
+          "description": "How new pixels are worked out from old ones."
+        },
+        {
+          "name": "compression",
+          "type": "enum",
+          "enum": [
+            "keep",
+            "jpeg",
+            "jpeg2000",
+            "zip",
+            "ccitt_g4"
+          ],
+          "default": "keep"
+        },
+        {
+          "name": "quality",
+          "type": "number",
+          "default": 85,
+          "description": "1 to 100, for JPEG and JPEG 2000."
         }
       ],
       "standards": [
@@ -9186,6 +9332,15 @@
           "name": "reset_to_default",
           "type": "bool",
           "default": false
+        },
+        {
+          "name": "intent",
+          "type": "enum",
+          "enum": [
+            "view",
+            "design",
+            "both"
+          ]
         }
       ],
       "standards": [
@@ -10433,6 +10588,1124 @@
       ],
       "standards": [
         "ISO 15930-7 6.3"
+      ]
+    },
+    {
+      "id": "attachment.repair",
+      "group": "attachment",
+      "title": "Complete embedded file entries",
+      "description": "Fills in the missing names, media types and dates of embedded files.",
+      "params": [
+        {
+          "name": "what",
+          "type": "list",
+          "enum": [
+            "names",
+            "types",
+            "dates"
+          ],
+          "description": "Empty: all of them."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 7.11.3",
+        "ISO 19005-3 6.8"
+      ]
+    },
+    {
+      "id": "bleed.scale_pages",
+      "group": "bleed",
+      "title": "Bleed by enlarging pages",
+      "description": "Enlarges the page content about the middle of the trim box until it fills the bleed; the trim box stays.",
+      "params": [
+        {
+          "name": "amount",
+          "type": "length",
+          "default": "3mm"
+        },
+        {
+          "name": "max_distortion",
+          "type": "percent",
+          "default": "0%",
+          "description": "How much width and height may be enlarged differently; 0 keeps the proportions."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "content.send_to_back",
+      "group": "content",
+      "title": "Send objects to back",
+      "description": "Moves selected objects to the bottom of the painting order.",
+      "params": [
+        {
+          "name": "objects",
+          "type": "text",
+          "required": true,
+          "description": "Name of a check in the profile."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "document.compress_objects",
+      "group": "document",
+      "title": "Pack small objects",
+      "description": "Chooses whether small objects are packed together in the written file.",
+      "params": [
+        {
+          "name": "mode",
+          "type": "enum",
+          "enum": [
+            "pack",
+            "none"
+          ],
+          "default": "pack"
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 7.5.7"
+      ]
+    },
+    {
+      "id": "document.discard",
+      "group": "document",
+      "title": "Discard parts of the document",
+      "description": "Removes whole kinds of data from the document.",
+      "params": [
+        {
+          "name": "what",
+          "type": "list",
+          "enum": [
+            "javascript",
+            "actions",
+            "unsafe_actions",
+            "form_actions",
+            "external_links",
+            "open_action",
+            "embedded_files",
+            "thumbnails",
+            "private_data",
+            "web_capture",
+            "alternate_images",
+            "alternates_not_for_print",
+            "postscript",
+            "opi",
+            "xfa",
+            "form_fields",
+            "signatures",
+            "comments",
+            "annotations_except_links",
+            "multimedia",
+            "printer_marks",
+            "trap_networks",
+            "metadata",
+            "object_metadata",
+            "metadata_history",
+            "structure",
+            "standard_role_entries",
+            "bookmarks",
+            "dead_bookmarks",
+            "dead_links",
+            "unused_destinations",
+            "output_intents",
+            "page_labels",
+            "page_transitions",
+            "articles",
+            "viewports",
+            "job_tickets",
+            "halftones",
+            "halftones_not_for_print_exchange",
+            "compatibility_sections",
+            "char_sets",
+            "cid_sets",
+            "cxf",
+            "document_parts"
+          ],
+          "required": true
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "document.names_to_utf8",
+      "group": "document",
+      "title": "Names as UTF-8",
+      "description": "Writes font, colour and structure names that are not valid UTF-8 again as UTF-8.",
+      "params": [],
+      "standards": [
+        "ISO 19005-2 6.1.8"
+      ]
+    },
+    {
+      "id": "document.set_version",
+      "group": "document",
+      "title": "Set PDF version",
+      "description": "Writes the file with the given version number.",
+      "params": [
+        {
+          "name": "version",
+          "type": "enum",
+          "enum": [
+            "1.3",
+            "1.4",
+            "1.5",
+            "1.6",
+            "1.7",
+            "2.0"
+          ],
+          "default": "1.7"
+        },
+        {
+          "name": "minimum",
+          "type": "bool",
+          "default": false,
+          "description": "Only raise the version, never lower it."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 7.5.2"
+      ]
+    },
+    {
+      "id": "font.embed",
+      "group": "font",
+      "title": "Embed missing fonts",
+      "description": "Embeds fonts that the file uses but does not contain, when they are at hand.",
+      "params": [
+        {
+          "name": "invisible",
+          "type": "bool",
+          "default": false,
+          "description": "Also fonts used only for invisible text."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 9.9"
+      ]
+    },
+    {
+      "id": "font.repair",
+      "group": "font",
+      "title": "Repair fonts",
+      "description": "Corrects entries of fonts that contradict the embedded font programs.",
+      "params": [
+        {
+          "name": "what",
+          "type": "list",
+          "enum": [
+            "lengths",
+            "names",
+            "cmap",
+            "system_info",
+            "cid_to_gid",
+            "symbolic_cmaps",
+            "encoding",
+            "encoding_name",
+            "widths",
+            "to_unicode",
+            "cid_set",
+            "char_set"
+          ],
+          "required": true
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 9.6",
+        "ISO 19005-2 6.2.11"
+      ]
+    },
+    {
+      "id": "font.simple_to_cid",
+      "group": "font",
+      "title": "TrueType fonts to composite fonts",
+      "description": "Turns embedded simple TrueType fonts into composite fonts.",
+      "params": [
+        {
+          "name": "only",
+          "type": "enum",
+          "enum": [
+            "all",
+            "differences"
+          ],
+          "default": "all",
+          "description": "differences: only fonts whose encoding has differences."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 9.7"
+      ]
+    },
+    {
+      "id": "font.subset",
+      "group": "font",
+      "title": "Subset fonts",
+      "description": "Removes the characters a document does not use from its embedded fonts.",
+      "params": [],
+      "standards": [
+        "ISO 32000-1 9.6.4"
+      ]
+    },
+    {
+      "id": "font.unique_names",
+      "group": "font",
+      "title": "Unique font names",
+      "description": "Gives fonts names that no other font in the document has.",
+      "params": [
+        {
+          "name": "only_clashes",
+          "type": "bool",
+          "default": false,
+          "description": "Only fonts that share a name now."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "image.crop_hidden",
+      "group": "image",
+      "title": "Cut off hidden image parts",
+      "description": "Removes the parts of images that are clipped away or lie outside a page box.",
+      "params": [
+        {
+          "name": "kind",
+          "type": "enum",
+          "enum": [
+            "all",
+            "colour_and_grey",
+            "colour",
+            "grey",
+            "bitmap"
+          ],
+          "default": "all"
+        },
+        {
+          "name": "margin",
+          "type": "length",
+          "default": "1mm",
+          "description": "Kept around the visible part."
+        },
+        {
+          "name": "box",
+          "type": "enum",
+          "enum": [
+            "none",
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "none",
+          "description": "Also cut what lies outside this page box."
+        },
+        {
+          "name": "min_size",
+          "type": "count",
+          "default": 32,
+          "description": "Images with a side shorter than this many pixels are left alone."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "image.expand_indexed",
+      "group": "image",
+      "title": "Images without colour tables",
+      "description": "Writes the colours of indexed images directly.",
+      "params": [],
+      "standards": [
+        "ISO 32000-1 8.6.6.3"
+      ]
+    },
+    {
+      "id": "image.reduce_depth",
+      "group": "image",
+      "title": "Reduce to 8 bits per colour",
+      "description": "Turns images with 16 bits per colour into images with 8.",
+      "params": [],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "image.repair_jpeg2000",
+      "group": "image",
+      "title": "Repair JPEG 2000 colour descriptions",
+      "description": "Marks one colour description of a JPEG 2000 image as the best one.",
+      "params": [],
+      "standards": [
+        "ISO 19005-2 6.2.8.3"
+      ]
+    },
+    {
+      "id": "image.soft_mask_to_mask",
+      "group": "image",
+      "title": "Soft masks to plain masks",
+      "description": "Replaces soft masks that hold only fully clear and fully solid pixels by plain masks.",
+      "params": [],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "ink.apply_transfer_curves",
+      "group": "ink",
+      "title": "Apply transfer curves",
+      "description": "Works transfer curves into the colours and removes them.",
+      "params": [
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 10.4"
+      ]
+    },
+    {
+      "id": "ink.set_halftone",
+      "group": "ink",
+      "title": "Set screens",
+      "description": "Gives each ink a screen ruling, angle and dot shape.",
+      "params": [
+        {
+          "name": "screens",
+          "type": "text",
+          "required": true,
+          "description": "One screen per ink, separated by semicolons: name, lines per inch, angle, shape. Example: Cyan 150 15 round; Default 150 45 round."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 10.5"
+      ]
+    },
+    {
+      "id": "layer.remove",
+      "group": "layer",
+      "title": "Remove layers",
+      "description": "Removes layers whose name matches, with or without what is on them.",
+      "params": [
+        {
+          "name": "match",
+          "type": "text",
+          "required": true,
+          "description": "Name or regular expression."
+        },
+        {
+          "name": "content",
+          "type": "enum",
+          "enum": [
+            "remove",
+            "keep",
+            "as_shown"
+          ],
+          "default": "remove",
+          "description": "as_shown keeps what is visible now and removes what is hidden."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "layer.repair",
+      "group": "layer",
+      "title": "Repair layer settings",
+      "description": "Completes the layer settings so that every reader shows the same.",
+      "params": [],
+      "standards": [
+        "ISO 19005-2 6.9"
+      ]
+    },
+    {
+      "id": "link.describe",
+      "group": "structure",
+      "title": "Describe links",
+      "description": "Gives links without a description their target as description.",
+      "params": [
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 14289-1 7.18.5"
+      ]
+    },
+    {
+      "id": "link.from_launch",
+      "group": "structure",
+      "title": "Links instead of launch actions",
+      "description": "Turns actions that open a PDF file into links to that file.",
+      "params": [],
+      "standards": [
+        "ISO 19005-1 6.6.1"
+      ]
+    },
+    {
+      "id": "metadata.rebuild",
+      "group": "metadata",
+      "title": "Rebuild metadata",
+      "description": "Writes the document metadata anew after the rules of a standard, keeping what it said.",
+      "params": [
+        {
+          "name": "rules",
+          "type": "enum",
+          "enum": [
+            "pdfa1",
+            "pdfa2",
+            "pdfa3",
+            "pdfa4",
+            "pdfx4",
+            "pdfx6"
+          ],
+          "default": "pdfa2"
+        },
+        {
+          "name": "only_if_invalid",
+          "type": "bool",
+          "default": true
+        }
+      ],
+      "standards": [
+        "ISO 19005-2 6.6.2"
+      ]
+    },
+    {
+      "id": "metadata.set_property",
+      "group": "metadata",
+      "title": "Set a metadata property",
+      "description": "Writes one property into the document metadata.",
+      "params": [
+        {
+          "name": "namespace",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "prefix",
+          "type": "text"
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "value",
+          "type": "text",
+          "description": "Empty removes the property."
+        }
+      ],
+      "standards": [
+        "ISO 16684-1"
+      ]
+    },
+    {
+      "id": "objects.remove",
+      "group": "content",
+      "title": "Remove objects",
+      "description": "Removes the objects a check reports.",
+      "params": [
+        {
+          "name": "objects",
+          "type": "text",
+          "required": true,
+          "description": "Name of a check in the profile."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "objects.set",
+      "group": "content",
+      "title": "Change objects",
+      "description": "Changes how the objects a check reports are painted.",
+      "params": [
+        {
+          "name": "objects",
+          "type": "text",
+          "description": "Name of a check in the profile; the objects it reports are changed. Empty: every object."
+        },
+        {
+          "name": "overprint",
+          "type": "bool"
+        },
+        {
+          "name": "overprint_mode",
+          "type": "enum",
+          "enum": [
+            "0",
+            "1"
+          ]
+        },
+        {
+          "name": "fill_alpha",
+          "type": "number"
+        },
+        {
+          "name": "stroke_alpha",
+          "type": "number"
+        },
+        {
+          "name": "blend_mode",
+          "type": "enum",
+          "enum": [
+            "Normal",
+            "Multiply",
+            "Screen",
+            "Overlay",
+            "Darken",
+            "Lighten",
+            "ColorDodge",
+            "ColorBurn",
+            "HardLight",
+            "SoftLight",
+            "Difference",
+            "Exclusion",
+            "Hue",
+            "Saturation",
+            "Color",
+            "Luminosity"
+          ]
+        },
+        {
+          "name": "line_width",
+          "type": "length"
+        },
+        {
+          "name": "line_cap",
+          "type": "enum",
+          "enum": [
+            "butt",
+            "round",
+            "square"
+          ]
+        },
+        {
+          "name": "line_join",
+          "type": "enum",
+          "enum": [
+            "miter",
+            "round",
+            "bevel"
+          ]
+        },
+        {
+          "name": "rendering_intent",
+          "type": "enum",
+          "enum": [
+            "Perceptual",
+            "RelativeColorimetric",
+            "Saturation",
+            "AbsoluteColorimetric"
+          ]
+        },
+        {
+          "name": "smoothness",
+          "type": "number"
+        },
+        {
+          "name": "flatness",
+          "type": "number"
+        },
+        {
+          "name": "render_mode",
+          "type": "enum",
+          "enum": [
+            "fill",
+            "stroke",
+            "fill_and_stroke",
+            "invisible"
+          ]
+        },
+        {
+          "name": "color",
+          "type": "text",
+          "description": "Such as cmyk 0 0 0 100, rgb 255 0 0, gray 50 or lab 50 0 0."
+        },
+        {
+          "name": "spot",
+          "type": "text",
+          "description": "Name of a spot colour; 'color' then describes how it looks."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 8.4"
+      ]
+    },
+    {
+      "id": "page.insert",
+      "group": "page",
+      "title": "Insert pages",
+      "description": "Inserts empty pages, or copies of pages, before or after pages.",
+      "params": [
+        {
+          "name": "where",
+          "type": "enum",
+          "enum": [
+            "before",
+            "after"
+          ],
+          "default": "after"
+        },
+        {
+          "name": "pages",
+          "type": "text",
+          "default": "all",
+          "description": "all, odd, even, first, last or numbers such as 1-3,7."
+        },
+        {
+          "name": "count",
+          "type": "count",
+          "default": 1
+        },
+        {
+          "name": "duplicate",
+          "type": "bool",
+          "default": false,
+          "description": "Insert copies of the page instead of empty ones."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "page.nest_boxes",
+      "group": "page",
+      "title": "Nest page boxes",
+      "description": "Makes every page box lie inside the box around it and drops an art box beside a trim box.",
+      "params": [
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 15930-7 6.8"
+      ]
+    },
+    {
+      "id": "page.outline_boxes",
+      "group": "page",
+      "title": "Draw page boxes",
+      "description": "Draws a frame along page boxes.",
+      "params": [
+        {
+          "name": "boxes",
+          "type": "list",
+          "enum": [
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "trim"
+        },
+        {
+          "name": "line_width",
+          "type": "length",
+          "default": "0.25pt"
+        },
+        {
+          "name": "color",
+          "type": "text",
+          "default": "cmyk 0 100 0 0"
+        },
+        {
+          "name": "spot",
+          "type": "text"
+        },
+        {
+          "name": "layer",
+          "type": "text"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "page.remove",
+      "group": "page",
+      "title": "Remove pages",
+      "description": "Removes pages.",
+      "params": [
+        {
+          "name": "pages",
+          "type": "text",
+          "default": "all",
+          "description": "all, odd, even, first, last or numbers such as 1-3,7."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "page.remove_empty",
+      "group": "page",
+      "title": "Remove empty pages",
+      "description": "Removes pages that show nothing.",
+      "params": [],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "page.scale_content",
+      "group": "page",
+      "title": "Scale page content",
+      "description": "Makes the content of pages larger or smaller; the page keeps its size.",
+      "params": [
+        {
+          "name": "percent",
+          "type": "percent",
+          "default": "100%"
+        },
+        {
+          "name": "anchor",
+          "type": "enum",
+          "enum": [
+            "center",
+            "lower_left",
+            "lower_right",
+            "upper_left",
+            "upper_right",
+            "left",
+            "right",
+            "top",
+            "bottom"
+          ],
+          "default": "center"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "page.set_user_unit",
+      "group": "page",
+      "title": "Set page scaling",
+      "description": "Sets how large one unit of the page is.",
+      "params": [
+        {
+          "name": "factor",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "keep_size",
+          "type": "bool",
+          "default": false,
+          "description": "Scale the content the other way, so that the page keeps its real size."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 14.11.2"
+      ]
+    },
+    {
+      "id": "page.size_box",
+      "group": "page",
+      "title": "Set a page box",
+      "description": "Sets a page box from another box, with a given or a changed size.",
+      "params": [
+        {
+          "name": "box",
+          "type": "enum",
+          "enum": [
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "trim"
+        },
+        {
+          "name": "from",
+          "type": "enum",
+          "enum": [
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "media"
+        },
+        {
+          "name": "anchor",
+          "type": "enum",
+          "enum": [
+            "center",
+            "lower_left",
+            "lower_right",
+            "upper_left",
+            "upper_right",
+            "left",
+            "right",
+            "top",
+            "bottom"
+          ],
+          "default": "center"
+        },
+        {
+          "name": "when",
+          "type": "enum",
+          "enum": [
+            "always",
+            "missing"
+          ],
+          "default": "always"
+        },
+        {
+          "name": "width",
+          "type": "length",
+          "default": "0mm",
+          "default_reason": "0: as wide as the other box."
+        },
+        {
+          "name": "height",
+          "type": "length",
+          "default": "0mm",
+          "default_reason": "0: as high as the other box."
+        },
+        {
+          "name": "add_width",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "add_height",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "x",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "y",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 14.11.2"
+      ]
+    },
+    {
+      "id": "spot.set_look",
+      "group": "spot",
+      "title": "Set how a spot colour looks",
+      "description": "Replaces the process colours that stand for a spot colour on screen.",
+      "params": [
+        {
+          "name": "match",
+          "type": "text",
+          "required": true,
+          "description": "Name or regular expression."
+        },
+        {
+          "name": "look",
+          "type": "text",
+          "required": true,
+          "description": "Such as cmyk 0 60 100 0."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 8.6.6.4"
+      ]
+    },
+    {
+      "id": "spot.to_process",
+      "group": "spot",
+      "title": "Spot colours to process",
+      "description": "Turns spot colours into process colours.",
+      "params": [
+        {
+          "name": "match",
+          "type": "text",
+          "default": ".*",
+          "description": "Name or regular expression."
+        },
+        {
+          "name": "color",
+          "type": "text",
+          "description": "Full strength as process colour; empty uses the look the file gives."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "structure.repair",
+      "group": "structure",
+      "title": "Repair tags",
+      "description": "Corrects tags that accessibility rules object to.",
+      "params": [
+        {
+          "name": "what",
+          "type": "list",
+          "enum": [
+            "tab_order",
+            "remove_empty",
+            "merge_headings",
+            "note_ids",
+            "id_tree",
+            "list_numbering",
+            "type_entries",
+            "label_language",
+            "language",
+            "mark_artifacts"
+          ],
+          "description": "Empty: all of them."
+        }
+      ],
+      "standards": [
+        "ISO 14289-1 7"
+      ]
+    },
+    {
+      "id": "structure.set_type",
+      "group": "structure",
+      "title": "Change tag type",
+      "description": "Gives every tag of one type another type.",
+      "params": [
+        {
+          "name": "from",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "to",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "text.remove_missing_glyphs",
+      "group": "text",
+      "title": "Remove missing characters",
+      "description": "Removes characters from the page that their font cannot draw. What follows them stays in place.",
+      "params": [
+        {
+          "name": "only_empty",
+          "type": "bool",
+          "default": true,
+          "description": "Leave characters alone that show a stand-in shape now."
+        }
+      ],
+      "standards": [
+        "ISO 19005-2 6.2.11.8"
       ]
     }
   ],

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,12 @@ struct ColorValue {
 };
 using ColorRemap = std::function<bool(const ColorValue& in, unsigned objectClass, ColorValue& out)>;
 
+struct InkRule {
+  std::string match;
+  std::string to;
+  ColorValue look;
+};
+int mapInks(Ctx& ctx, const std::vector<InkRule>& rules, std::set<std::string>& used, std::set<std::string>& failures);
 int remapContentColors(Ctx& ctx, const ColorRemap& fn);
 bool colorValueToLab(const ColorValue& c, double lab[3]);
 bool colorValueToProcess(const ColorValue& c, int n, std::vector<double>& out);

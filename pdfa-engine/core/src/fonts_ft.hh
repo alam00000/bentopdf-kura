@@ -6,8 +6,12 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_CID_H
+#include FT_OUTLINE_H
 #include FT_FONT_FORMATS_H
 #include FT_TRUETYPE_IDS_H
+#include FT_TRUETYPE_TABLES_H
+#include FT_TRUETYPE_TAGS_H
 
 #include <cstdint>
 #include <map>
@@ -123,6 +127,7 @@ inline FT_UInt glyphForCode(FT_Face face, int code, const SimpleEncoding& enc, b
   const std::string& diffName = enc.diffs[code];
   if (!diffName.empty()) {
     std::string bare = diffName.substr(1);
+    if (bare == ".notdef") return 0;
     FT_UInt gid = FT_Get_Name_Index(face, bare.c_str());
     if (gid) return gid;
     uint32_t uni = aglNameToUnicode(bare);
@@ -441,6 +446,7 @@ struct FontUse {
   std::set<uint32_t> codes, visibleCodes, cids, visibleCids;
   bool partialCode = false;
   bool visibleShow = false;
+  bool inPattern = false;
   uint32_t firstCode = 0;
   bool hasFirstCode = false;
   std::set<std::tuple<uint32_t, QPDFObjGen, long long>> bareCodes;

@@ -40,10 +40,10 @@ Box readBox(QPDFObjectHandle arr) {
 
 QPDFObjectHandle boxArray(const Box& b) {
   QPDFObjectHandle a = QPDFObjectHandle::newArray();
-  a.appendItem(QPDFObjectHandle::newReal(b.x1, 6));
-  a.appendItem(QPDFObjectHandle::newReal(b.y1, 6));
-  a.appendItem(QPDFObjectHandle::newReal(b.x2, 6));
-  a.appendItem(QPDFObjectHandle::newReal(b.y2, 6));
+  a.appendItem(QPDFObjectHandle::newReal(b.x1, 10));
+  a.appendItem(QPDFObjectHandle::newReal(b.y1, 10));
+  a.appendItem(QPDFObjectHandle::newReal(b.x2, 10));
+  a.appendItem(QPDFObjectHandle::newReal(b.y2, 10));
   return a;
 }
 
@@ -375,9 +375,7 @@ void unifySeparations(Ctx& ctx) {
   int unified = 0;
   for (auto& [obj, name] : dups) {
     QPDFObjectHandle ref = first[name];
-    std::string a = obj.unparseResolved();
-    std::string b = ref.unparseResolved();
-    if (a == b) continue;
+    if (sameValue(obj, ref)) continue;
     while (obj.getArrayNItems() > 0) obj.eraseItem(obj.getArrayNItems() - 1);
     for (int i = 0; i < ref.getArrayNItems(); ++i) obj.appendItem(ref.getArrayItem(i));
     ++unified;
@@ -564,6 +562,7 @@ void fixVtXObjects(Ctx& ctx) {
 
 void passPrint(Ctx& ctx) {
   if (!ctx.isX()) return;
+  if (!ctx.opt.verifyOnly) dropMismatchedTrapNets(ctx);
   unifySeparations(ctx);
   QPDFPageDocumentHelper dh(ctx.pdf);
   bool boxAdded = false, boxFixed = false;

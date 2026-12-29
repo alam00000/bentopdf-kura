@@ -808,7 +808,7 @@ bool titleHasValue(const std::string& xmp) {
 
 std::string streamText(QPDFObjectHandle s) {
   try {
-    auto b = s.getStreamData(qpdf_dl_generalized);
+    auto b = s.getStreamData(qpdf_dl_specialized);
     return std::string(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
   } catch (...) {
     return std::string();

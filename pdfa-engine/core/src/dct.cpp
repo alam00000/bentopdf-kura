@@ -53,7 +53,7 @@ bool inflateData(const std::string& in, std::string& out) {
   return complete && !out.empty();
 }
 
-RawImage decodeDctData(const std::string& data, bool& cmykInverted) {
+RawImage decodeDctData(const std::string& data) {
   RawImage out;
   jpeg_decompress_struct cinfo;
   JpegError jerr;
@@ -86,7 +86,6 @@ RawImage decodeDctData(const std::string& data, bool& cmykInverted) {
     out.error = "jpeg unsupported geometry";
     return out;
   }
-  cmykInverted = comps == 4 && cinfo.saw_Adobe_marker;
   out.samples.resize(static_cast<size_t>(width) * height * comps);
   while (cinfo.output_scanline < cinfo.output_height) {
     rowPtr[0] = reinterpret_cast<JSAMPLE*>(
@@ -144,10 +143,7 @@ std::string encodeJpeg(const std::string& samples, int width, int height, int co
 }
 
 std::string encodeCmykJpeg(const std::string& cmyk, int width, int height, int quality) {
-  std::string inverted(cmyk.size(), '\0');
-  for (size_t i = 0; i < cmyk.size(); ++i) {
-    inverted[i] = static_cast<char>(0xFF - static_cast<unsigned char>(cmyk[i]));
-  }
+  if (cmyk.size() < static_cast<size_t>(width) * height * 4) return std::string();
   jpeg_compress_struct cinfo;
   JpegError jerr;
   cinfo.err = jpeg_std_error(&jerr.mgr);
@@ -174,7 +170,7 @@ std::string encodeCmykJpeg(const std::string& cmyk, int width, int height, int q
   size_t stride = static_cast<size_t>(width) * 4;
   while (cinfo.next_scanline < cinfo.image_height) {
     JSAMPROW row = reinterpret_cast<JSAMPROW>(
-        const_cast<char*>(inverted.data()) + cinfo.next_scanline * stride);
+        const_cast<char*>(cmyk.data()) + cinfo.next_scanline * stride);
     jpeg_write_scanlines(&cinfo, &row, 1);
   }
   jpeg_finish_compress(&cinfo);

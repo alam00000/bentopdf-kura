@@ -290,6 +290,7 @@ bool signatureBreaksArchiveRules(Ctx& ctx, QPDFObjectHandle sig) {
   return certs == 0 || signers != 1;
 }
 
+}
 void stripSignatures(Ctx& ctx, QPDFObjectHandle root) {
   int stripped = 0;
   bool unusable = false;
@@ -399,6 +400,7 @@ void stripSignatures(Ctx& ctx, QPDFObjectHandle root) {
               !ctx.opt.verifyOnly || unusable || badSig);
   }
 }
+namespace {
 
 void walkFields(Ctx& ctx, QPDFObjectHandle fields, Visited& visited) {
   DepthGuard g_(visited);
@@ -469,13 +471,13 @@ bool embeddedStreamIsPdfa(QPDFObjectHandle st, bool allow4) {
   static const std::regex confRe("pdfaid:conformance(?:\\s*=\\s*[\"']|>)\\s*([A-Za-z]*)");
   if (nesting > 2) return false;
   try {
-    auto buf = st.getStreamData(qpdf_dl_generalized);
+    auto buf = st.getStreamData(qpdf_dl_specialized);
     QPDF inner;
     inner.setSuppressWarnings(true);
     inner.processMemoryFile("embedded", reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
     QPDFObjectHandle md = inner.getRoot().getKey("/Metadata");
     if (!md.isStream()) return false;
-    auto mb = md.getStreamData(qpdf_dl_generalized);
+    auto mb = md.getStreamData(qpdf_dl_specialized);
     std::string xmp(reinterpret_cast<const char*>(mb->getBuffer()), mb->getSize());
     std::smatch m, c;
     if (!std::regex_search(xmp, m, partRe)) return false;
@@ -496,6 +498,7 @@ bool embeddedStreamIsPdfa(QPDFObjectHandle st, bool allow4) {
   }
 }
 
+}
 std::vector<QPDFObjectHandle> allFilespecs(QPDF& pdf, QPDFObjectHandle tree) {
   std::vector<QPDFObjectHandle> out;
   std::set<QPDFObjGen> have;
@@ -538,6 +541,7 @@ std::vector<QPDFObjectHandle> allFilespecs(QPDF& pdf, QPDFObjectHandle tree) {
   }
   return out;
 }
+namespace {
 
 struct AfKeys {
   std::set<QPDFObjGen> keys;
@@ -741,6 +745,24 @@ void handleEmbeddedFiles(Ctx& ctx, QPDFObjectHandle root) {
       bool ok = af.isArray();
       for (int i = 0; ok && i < af.getArrayNItems(); ++i) ok = af.getArrayItem(i).isDictionary();
       if (!ok) ++bad;
+    }
+    int outside = 0;
+    if (!ctx.pdf20Print() && !ctx.allowRefXObjects()) {
+      std::vector<QPDFObjectHandle> addresses;
+      QPDFObjectHandle ois = root.getKey("/OutputIntents");
+      for (int i = 0; ois.isArray() && i < ois.getArrayNItems(); ++i) {
+        QPDFObjectHandle ref = ois.getArrayItem(i).isDictionary() ? ois.getArrayItem(i).getKey("/DestOutputProfileRef") : QPDFObjectHandle::newNull();
+        QPDFObjectHandle urls = ref.isDictionary() ? ref.getKey("/URLs") : QPDFObjectHandle::newNull();
+        for (int k = 0; urls.isArray() && k < urls.getArrayNItems(); ++k) addresses.push_back(urls.getArrayItem(k));
+      }
+      for (QPDFObjectHandle fs : allFilespecs(ctx.pdf, tree)) {
+        bool address = std::any_of(addresses.begin(), addresses.end(), [&](QPDFObjectHandle a) { return a.isSameObjectAs(fs); });
+        if (!address && !fs.getKey("/EF").isDictionary()) ++outside;
+      }
+    }
+    if (outside) {
+      ctx.issue("FILE_REFERENCE_OUTSIDE",
+                std::to_string(outside) + " file specification(s) point to a file that is not in the document", true);
     }
     if (bad) {
       ctx.issue("ASSOCIATED_FILES_INVALID",
@@ -1012,6 +1034,7 @@ void embedSourceFile(Ctx& ctx, QPDFObjectHandle root) {
             true);
 }
 
+}
 void handleOptionalContent(Ctx& ctx, QPDFObjectHandle root) {
   QPDFObjectHandle oc = root.getKey("/OCProperties");
   if (!oc.isDictionary()) return;
@@ -1070,6 +1093,16 @@ void handleOptionalContent(Ctx& ctx, QPDFObjectHandle root) {
   std::vector<QPDFObjectHandle> configs;
   if (oc.getKey("/D").isDictionary()) configs.push_back(oc.getKey("/D"));
   QPDFObjectHandle alt = oc.getKey("/Configs");
+  int notConfigs = ctx.isX() && !alt.isNull() && !alt.isArray() ? 1 : 0;
+  if (notConfigs) oc.removeKey("/Configs");
+  for (int i = alt.isArray() && ctx.isX() ? alt.getArrayNItems() - 1 : -1; i >= 0; --i) {
+    if (alt.getArrayItem(i).isDictionary()) continue;
+    alt.eraseItem(i);
+    ++notConfigs;
+  }
+  if (notConfigs) {
+    ctx.issue("OC_CONFIG_REMOVED", "removed " + std::to_string(notConfigs) + " alternate layer configuration(s) that are not dictionaries", true);
+  }
   if (alt.isArray()) {
     for (int i = 0; i < alt.getArrayNItems(); ++i) configs.push_back(alt.getArrayItem(i));
   }
@@ -1104,7 +1137,7 @@ void handleOptionalContent(Ctx& ctx, QPDFObjectHandle root) {
                 "renamed duplicate optional content config name to \"" + uniq + "\"", true);
     }
     QPDFObjectHandle order = cfg.getKey("/Order");
-    if (order.isArray() && ocgs.isArray()) {
+    if (order.isArray() && ocgs.isArray() && !(ctx.isX() && order.getArrayNItems() == 0)) {
       std::set<QPDFObjGen> present;
       std::vector<QPDFObjectHandle> stack{order};
       Visited seen;
@@ -1135,6 +1168,7 @@ void handleOptionalContent(Ctx& ctx, QPDFObjectHandle root) {
     }
   }
 }
+namespace {
 }
 
 namespace {
@@ -1213,7 +1247,7 @@ void passStructure(Ctx& ctx) {
       if (!real && std::string(key) == "/Perms") {
         QPDFObjectHandle perms = root.getKey(key);
         for (const std::string& pk : perms.isDictionary() && (ctx.part >= 2 || ctx.isX()) ? perms.getKeys() : std::set<std::string>()) {
-          real = real || (pk != "/UR3" && pk != "/DocMDP");
+          real = real || (pk != "/UR3" && pk != (ctx.isX() && !ctx.pdf14Target() && !ctx.pdf20Print() ? "/UR" : "/DocMDP"));
         }
         bool docMdp = perms.isDictionary() && perms.hasKey("/DocMDP") && (ctx.part == 2 || ctx.part == 3);
         for (QPDFObjectHandle sf : docMdp ? ctx.pdf.getAllObjects() : std::vector<QPDFObjectHandle>()) {
@@ -1285,10 +1319,12 @@ void passStructure(Ctx& ctx) {
   }
   QPDFObjectHandle vp = root.getKey("/ViewerPreferences");
   if (ctx.isX() && vp.isDictionary()) {
+    bool everyBleed = true;
+    for (auto& ph : QPDFPageDocumentHelper(ctx.pdf).getAllPages()) everyBleed = everyBleed && ph.getObjectHandle().getKey("/BleedBox").isArray();
     for (const char* k : {"/ViewArea", "/ViewClip", "/PrintArea", "/PrintClip"}) {
       if (!vp.hasKey(k)) continue;
       std::string v = nameOf(vp.getKey(k));
-      if (!ctx.pdf20Print() && (v == "/MediaBox" || v == "/BleedBox")) continue;
+      if (!ctx.pdf20Print() && (v == "/MediaBox" || (v == "/BleedBox" && everyBleed))) continue;
       vp.removeKey(k);
       ctx.issue("VIEWER_PREFERENCES_FIXED", std::string("removed viewer preference ") + k + " that would hide part of the print area", true);
     }

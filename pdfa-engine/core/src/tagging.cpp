@@ -447,7 +447,7 @@ bool contentsDecodable(QPDFObjectHandle page) {
   }
   for (QPDFObjectHandle s : streams) {
     try {
-      s.getStreamData(qpdf_dl_generalized);
+      s.getStreamData(qpdf_dl_specialized);
     } catch (...) {
       return false;
     }
@@ -468,7 +468,7 @@ int wrapAppearanceAsArtifact(QPDFObjectHandle a) {
     if (!st.isStream()) return;
     std::string data;
     try {
-      auto buf = st.getStreamData(qpdf_dl_generalized);
+      auto buf = st.getStreamData(qpdf_dl_specialized);
       data.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
     } catch (...) {
       return;
@@ -801,7 +801,7 @@ bool uaRepairTree(Ctx& ctx, QPDFObjectHandle tree, std::string& reason) {
       if (body.empty()) {
         try {
           for (QPDFObjectHandle c : ph.getPageContents()) {
-            auto b = c.getStreamData(qpdf_dl_generalized);
+            auto b = c.getStreamData(qpdf_dl_specialized);
             body.append(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
             body += "\n";
           }
@@ -994,7 +994,7 @@ bool uaRepairTree(Ctx& ctx, QPDFObjectHandle tree, std::string& reason) {
     std::string body;
     try {
       for (QPDFObjectHandle c : ph.getPageContents()) {
-        auto b = c.getStreamData(qpdf_dl_generalized);
+        auto b = c.getStreamData(qpdf_dl_specialized);
         body.append(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
         body += "\n";
       }

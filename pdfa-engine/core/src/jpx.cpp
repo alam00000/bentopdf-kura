@@ -102,18 +102,18 @@ OPJ_BOOL memSeek(OPJ_OFF_T bytes, void* user) {
 }
 
 namespace {
-RawImage decodeJpxDataAt(const std::string& data, std::string& alphaOut);
+RawImage decodeJpxDataAt(const std::string& data, std::string& alphaOut, bool indices);
 }
 
-RawImage decodeJpxData(const std::string& rawData, std::string& alphaOut) {
-  RawImage out = decodeJpxDataAt(rawData, alphaOut);
+RawImage decodeJpxData(const std::string& rawData, std::string& alphaOut, bool indices) {
+  RawImage out = decodeJpxDataAt(rawData, alphaOut, indices);
   if (out.ok || rawData.size() < 16) return out;
   static const std::string jp2Sig("\x00\x00\x00\x0c\x6a\x50\x20\x20", 8);
   static const std::string j2kSig("\xff\x4f\xff\x51", 4);
   size_t pos = rawData.find(jp2Sig);
   if (pos == std::string::npos) pos = rawData.find(j2kSig);
   if (pos != std::string::npos && pos > 0) {
-    RawImage retry = decodeJpxDataAt(rawData.substr(pos), alphaOut);
+    RawImage retry = decodeJpxDataAt(rawData.substr(pos), alphaOut, indices);
     if (retry.ok) return retry;
   }
   return out;
@@ -179,14 +179,14 @@ bool scanJp2Boxes(const unsigned char* d, size_t n, Jp2Header& h, int depth) {
 }
 }
 
-bool jpxPdfaConformant(const std::string& data, bool hasColorSpace, bool archive) {
+bool jpxPdfaConformant(const std::string& data, bool hasColorSpace, bool archive, bool unsignedOnly) {
   const unsigned char* d = reinterpret_cast<const unsigned char*>(data.data());
   size_t n = data.size();
   if (n < 12) return false;
   if (d[0] == 0xFF && d[1] == 0x4F) return false;
   Jp2Header h;
   if (!scanJp2Boxes(d, n, h, 0)) return false;
-  if (h.nc != 1 && h.nc != 3 && h.nc != 4) return false;
+  if (h.nc != 1 && h.nc != 3 && h.nc != 4 && (archive || h.nc != 2)) return false;
   if (archive) {
     if (h.bpcc || h.bpc < 0 || h.bpc >= 0x80 || h.bpc + 1 > 38) return false;
     if (hasColorSpace) return true;
@@ -204,6 +204,7 @@ bool jpxPdfaConformant(const std::string& data, bool hasColorSpace, bool archive
   }
   if (h.bpc == 0xFF && (!h.bpccEqual || h.bpccVal < 0)) return false;
   int bpcVal = h.bpccVal >= 0 ? h.bpccVal : h.bpc;
+  if (unsignedOnly && (bpcVal & 0x80)) return false;
   int depthBits = (bpcVal & 0x7F) + 1;
   if (depthBits < 1 || depthBits > 38) return false;
   if (h.colr.size() != 1) return false;
@@ -213,7 +214,7 @@ bool jpxPdfaConformant(const std::string& data, bool hasColorSpace, bool archive
 }
 
 namespace {
-RawImage decodeJpxDataAt(const std::string& original, std::string& alphaOut) {
+RawImage decodeJpxDataAt(const std::string& original, std::string& alphaOut, bool indices) {
   const std::string data = withoutTlm(original);
   RawImage out;
   alphaOut.clear();
@@ -228,6 +229,7 @@ RawImage decodeJpxDataAt(const std::string& original, std::string& alphaOut) {
   opj_codec_t* codec = opj_create_decompress(fmt);
   opj_dparameters_t params;
   opj_set_default_decoder_parameters(&params);
+  if (indices) params.flags |= OPJ_DPARAMETERS_IGNORE_PCLR_CMAP_CDEF_FLAG;
   opj_setup_decoder(codec, &params);
 
   opj_stream_t* stream = opj_stream_create(data.size(), OPJ_TRUE);
@@ -289,7 +291,7 @@ RawImage decodeJpxDataAt(const std::string& original, std::string& alphaOut) {
     opj_image_comp_t& comp = image->comps[c];
     int prec = comp.prec ? static_cast<int>(comp.prec) : 8;
     int shift = prec > 8 ? prec - 8 : 0;
-    int scale = prec < 8 ? (255 / ((1 << prec) - 1)) : 1;
+    int scale = prec < 8 && !indices ? (255 / ((1 << prec) - 1)) : 1;
     int adjust = comp.sgnd ? 1 << (prec - 1) : 0;
     int dx = comp.dx ? static_cast<int>(comp.dx) : 1;
     int dy = comp.dy ? static_cast<int>(comp.dy) : 1;

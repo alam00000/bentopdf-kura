@@ -1,4 +1,5 @@
 #include "colorconv.hh"
+#include "fixup.hh"
 
 #include <lcms2.h>
 #include <qpdf/Pl_Buffer.hh>
@@ -8,6 +9,7 @@
 #include <qpdf/QPDFTokenizer.hh>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -914,15 +916,264 @@ class BitWriter {
   int n = 0;
 };
 
+struct Target {
+  int n = 0;
+  QPDFObjectHandle space;
+  std::function<bool(const double*, double*)> conv;
+};
+
+class InkMapper {
+ public:
+  InkMapper(Ctx& ctx, Engine& e, const std::vector<InkRule>& rules) : ctx(ctx), e(e), rules(rules) {
+    for (QPDFObjectHandle o : ctx.pdf.getAllObjects()) collect(o, 0);
+  }
+
+  const Target* find(const Space& s) {
+    if (s.fam != Space::kSep && s.fam != Space::kDevN) return nullptr;
+    auto it = made.find(s.obj.unparse());
+    if (it == made.end()) it = made.emplace(s.obj.unparse(), make(s)).first;
+    return it->second.n ? &it->second : nullptr;
+  }
+
+  std::set<std::string> used;
+
+ private:
+  void collect(QPDFObjectHandle o, int depth) {
+    if (depth > 8) return;
+    if (o.isStream()) o = o.getDict();
+    if (o.isArray()) {
+      if (o.getArrayNItems() == 4 && nameIs(o.getArrayItem(0), "/Separation") && o.getArrayItem(1).isName()) {
+        known.emplace(o.getArrayItem(1).getName(), o);
+        return;
+      }
+      for (int i = 0; i < o.getArrayNItems(); ++i) {
+        if (!o.getArrayItem(i).isIndirect()) collect(o.getArrayItem(i), depth + 1);
+      }
+    } else if (o.isDictionary()) {
+      for (const std::string& k : o.getKeys()) {
+        QPDFObjectHandle v = o.getKey(k);
+        if (!v.isIndirect() && (v.isDictionary() || v.isArray())) collect(v, depth + 1);
+      }
+    }
+  }
+
+  const InkRule* ruleFor(const std::string& colorant) const {
+    if (colorant.size() < 2 || colorant == "/None" || isProcessName(colorant)) return nullptr;
+    for (const InkRule& r : rules) {
+      if (colorant == "/All" ? r.match == "All" : regexLikeMatch(r.match, colorant.substr(1))) return &r;
+    }
+    return nullptr;
+  }
+
+  bool process(const Space& s, const double* in, double* out) {
+    if (!s.tint || !s.alt) return false;
+    double mid[32] = {0};
+    if (!s.tint->compute(in, mid)) return false;
+    if (s.alt->n == 4 && s.alt->fam != Space::kSep && s.alt->fam != Space::kDevN) {
+      for (int c = 0; c < 4; ++c) out[c] = std::min(std::max(mid[c], 0.0), 1.0);
+      return true;
+    }
+    if (s.alt->fam == Space::kGray) {
+      out[0] = out[1] = out[2] = 0;
+      out[3] = std::min(std::max(1 - mid[0], 0.0), 1.0);
+      return true;
+    }
+    return e.convertValues(*s.alt, mid, out, ColorRule::kConvert, -1);
+  }
+
+  QPDFObjectHandle spotSpace(const std::string& name, const double* solid) {
+    auto it = known.find(name);
+    if (it != known.end()) return it->second;
+    ColorValue look;
+    look.family = "/DeviceCMYK";
+    look.values.assign(solid, solid + 4);
+    QPDFObjectHandle o = separationSpace(ctx, name.substr(1), look);
+    known.emplace(name, o);
+    return o;
+  }
+
+  static std::string mixFunction(const std::vector<std::array<double, 4>>& looks) {
+    int n = static_cast<int>(looks.size());
+    std::string f = "{";
+    for (int c = 0; c < 4; ++c) {
+      f += " 1";
+      for (int i = 0; i < n; ++i) {
+        if (looks[i][c] <= 0) continue;
+        f += " " + std::to_string(c + 1 + (n - 1 - i)) + " index " + fmtNum(looks[i][c]) + " mul 1 exch sub mul";
+      }
+      f += " 1 exch sub";
+    }
+    f += " " + std::to_string(n + 4) + " 4 roll";
+    for (int i = 0; i < n; ++i) f += " pop";
+    return f + " }";
+  }
+
+  Target make(const Space& s) {
+    Target t;
+    std::vector<const InkRule*> hit;
+    bool any = false, whole = true;
+    for (const std::string& c : s.colorants) {
+      hit.push_back(ruleFor(c));
+      if (hit.back()) {
+        any = true;
+        used.insert(c);
+      }
+      bool plain = hit.back() && hit.back()->to.empty() && hit.back()->look.values.empty();
+      if (!plain && !isProcessName(c) && c != "/None") whole = false;
+    }
+    if (!any) return t;
+    if (whole) {
+      t.n = 4;
+      t.space = QPDFObjectHandle::newName("/DeviceCMYK");
+      Space copy = s;
+      t.conv = [this, copy](const double* in, double* out) { return process(copy, in, out); };
+      return t;
+    }
+    if (s.fam == Space::kSep && hit[0]->to.empty()) {
+      ColorValue look = hit[0]->look;
+      t.n = static_cast<int>(look.values.size());
+      t.space = familySpace(look);
+      t.conv = [look](const double* in, double* out) {
+        double tint = std::min(std::max(in[0], 0.0), 1.0);
+        for (size_t c = 0; c < look.values.size(); ++c) {
+          double paper = look.family == "/DeviceCMYK" ? 0 : look.family == "/Lab" ? (c == 0 ? 100 : 0) : 1;
+          out[c] = paper + tint * (look.values[c] - paper);
+        }
+        return true;
+      };
+      return t;
+    }
+    struct Part {
+      int slot = -1;
+      bool own = false;
+      std::array<double, 4> solid{};
+    };
+    std::vector<Part> parts(s.colorants.size());
+    std::vector<std::string> spots;
+    std::vector<std::array<double, 4>> looks;
+    bool inks = false;
+    for (size_t i = 0; i < parts.size(); ++i) {
+      const std::string& name = s.colorants[i];
+      if (name == "/None") continue;
+      if (isProcessName(name)) {
+        parts[i].slot = name == "/Cyan" ? 0 : name == "/Magenta" ? 1 : name == "/Yellow" ? 2 : 3;
+        inks = true;
+        continue;
+      }
+      double one[32] = {0};
+      one[i] = 1;
+      std::vector<double> given;
+      if (hit[i] && !hit[i]->look.values.empty() && colorValueToProcess(hit[i]->look, 4, given)) {
+        if (hit[i]->look.family == "/DeviceCMYK") given = hit[i]->look.values;
+        std::copy(given.begin(), given.begin() + 4, parts[i].solid.begin());
+      } else if (!process(s, one, parts[i].solid.data())) {
+        return Target();
+      }
+      if (hit[i] && hit[i]->to.empty()) {
+        parts[i].own = hit[i]->look.values.empty();
+        parts[i].slot = -2;
+        inks = true;
+        continue;
+      }
+      std::string out = hit[i] ? "/" + hit[i]->to : name;
+      if (isProcessName(out)) {
+        parts[i].slot = out == "/Cyan" ? 0 : out == "/Magenta" ? 1 : out == "/Yellow" ? 2 : 3;
+        inks = true;
+        continue;
+      }
+      size_t at = std::find(spots.begin(), spots.end(), out) - spots.begin();
+      if (at == spots.size()) {
+        spots.push_back(out);
+        looks.push_back(parts[i].solid);
+      }
+      parts[i].slot = 4 + static_cast<int>(at);
+    }
+    int base = inks ? 4 : 0;
+    t.n = base + static_cast<int>(spots.size());
+    if (t.n < 1 || t.n > 32) return Target();
+    QPDFObjectHandle colorants = QPDFObjectHandle::newDictionary();
+    for (size_t k = 0; k < spots.size(); ++k) {
+      QPDFObjectHandle one = spotSpace(spots[k], looks[k].data());
+      colorants.replaceKey(spots[k], one);
+      SpacePtr sp = e.resolve(one, QPDFObjectHandle());
+      double full = 1;
+      if (sp) process(*sp, &full, looks[k].data());
+    }
+    if (!base && spots.size() == 1) {
+      t.space = colorants.getKey(spots[0]);
+    } else if (spots.empty()) {
+      t.space = QPDFObjectHandle::newName("/DeviceCMYK");
+    } else {
+      if (base) {
+        for (int c = 3; c >= 0; --c) {
+          std::array<double, 4> v{};
+          v[c] = 1;
+          looks.insert(looks.begin(), v);
+        }
+      }
+      QPDFObjectHandle names = QPDFObjectHandle::newArray();
+      if (base) {
+        for (const char* c : {"/Cyan", "/Magenta", "/Yellow", "/Black"}) names.appendItem(QPDFObjectHandle::newName(c));
+      }
+      for (const std::string& c : spots) names.appendItem(QPDFObjectHandle::newName(c));
+      QPDFObjectHandle fn = QPDFObjectHandle::newStream(&ctx.pdf, mixFunction(looks));
+      QPDFObjectHandle domain = QPDFObjectHandle::newArray(), range = QPDFObjectHandle::newArray();
+      for (int i = 0; i < t.n * 2; ++i) domain.appendItem(QPDFObjectHandle::newInteger(i % 2));
+      for (int i = 0; i < 8; ++i) range.appendItem(QPDFObjectHandle::newInteger(i % 2));
+      fn.getDict().replaceKey("/FunctionType", QPDFObjectHandle::newInteger(4));
+      fn.getDict().replaceKey("/Domain", domain);
+      fn.getDict().replaceKey("/Range", range);
+      QPDFObjectHandle attributes = QPDFObjectHandle::newDictionary();
+      attributes.replaceKey("/Colorants", colorants);
+      QPDFObjectHandle arr = QPDFObjectHandle::newArray();
+      arr.appendItem(QPDFObjectHandle::newName("/DeviceN"));
+      arr.appendItem(names);
+      arr.appendItem(QPDFObjectHandle::newName("/DeviceCMYK"));
+      arr.appendItem(ctx.pdf.makeIndirectObject(fn));
+      arr.appendItem(attributes);
+      t.space = ctx.pdf.makeIndirectObject(arr);
+    }
+    Space copy = s;
+    int n = t.n;
+    t.conv = [this, copy, parts, base, n](const double* in, double* out) {
+      std::vector<double> clear(n, 1.0);
+      for (size_t i = 0; i < parts.size(); ++i) {
+        double v = std::min(std::max(in[i], 0.0), 1.0);
+        const Part& p = parts[i];
+        if (p.slot == -1) continue;
+        if (p.slot >= 0) {
+          clear[p.slot < 4 ? p.slot : p.slot - 4 + base] *= 1 - v;
+          continue;
+        }
+        double mix[4] = {p.solid[0] * v, p.solid[1] * v, p.solid[2] * v, p.solid[3] * v};
+        double alone[32] = {0};
+        alone[i] = v;
+        if (p.own && !process(copy, alone, mix)) return false;
+        for (int c = 0; c < 4; ++c) clear[c] *= 1 - mix[c];
+      }
+      for (int c = 0; c < n; ++c) out[c] = 1 - clear[c];
+      return true;
+    };
+    return t;
+  }
+
+  Ctx& ctx;
+  Engine& e;
+  const std::vector<InkRule>& rules;
+  std::map<std::string, QPDFObjectHandle> known;
+  std::map<std::string, Target> made;
+};
+
 class Converter {
  public:
-  Converter(Ctx& ctx, Engine& e, const ColorRemap* remap = nullptr) : ctx(ctx), e(e), remap(remap) {}
+  Converter(Ctx& ctx, Engine& e, const ColorRemap* remap = nullptr, InkMapper* inks = nullptr)
+      : ctx(ctx), e(e), remap(remap), inks(inks) {}
 
   void page(QPDFPageObjectHelper& ph) {
     QPDFObjectHandle page = ph.getObjectHandle();
     QPDFObjectHandle res = ph.getAttribute("/Resources", true);
     resources(res, 0);
-    if (!remap) group(page);
+    if (!remap && !inks) group(page);
     rewrite(page, res, 0, true);
     QPDFObjectHandle annots = page.getKey("/Annots");
     if (annots.isArray()) {
@@ -952,7 +1203,9 @@ class Converter {
     if (!res.isDictionary() || depth > kMaxResourceNest || !visited.enter(res)) return;
     QPDFObjectHandle csd = res.getKey("/ColorSpace");
     if (csd.isDictionary() && !remap) {
-      for (const std::string& k : csd.getKeys()) alternates(csd.getKey(k), res);
+      for (const std::string& k : csd.getKeys()) {
+        if (!inks) alternates(csd.getKey(k), res);
+      }
       pendingSpaces.push_back(res);
     }
     QPDFObjectHandle xo = res.getKey("/XObject");
@@ -995,7 +1248,7 @@ class Converter {
           if (gf.isStream()) {
             QPDFObjectHandle grp = gf.getDict().getKey("/Group");
             QPDFObjectHandle bc = sm.getKey("/BC");
-            if (!remap && e.job.blendSpaceToDest && grp.isDictionary() && bc.isArray() && grp.hasKey("/CS")) {
+            if (!remap && !inks && e.job.blendSpaceToDest && grp.isDictionary() && bc.isArray() && grp.hasKey("/CS")) {
               SpacePtr s = e.resolve(grp.getKey("/CS"), QPDFObjectHandle());
               if (s && s->n == bc.getArrayNItems() && e.anyConverts(*s)) {
                 double in[4], out[4];
@@ -1031,6 +1284,29 @@ class Converter {
     }
   }
 
+  void retireInks() {
+    for (QPDFObjectHandle res : pendingSpaces) {
+      QPDFObjectHandle csd = res.getKey("/ColorSpace");
+      if (!csd.isDictionary()) continue;
+      for (const std::string& k : csd.getKeys()) {
+        SpacePtr s = e.resolve(csd.getKey(k), res);
+        if (!s) continue;
+        if (s->fam == Space::kPattern && s->base) {
+          if (const Target* t = inks->find(*s->base)) csd.replaceKey(k, patternOf(t->space));
+        } else if (const Target* t = inks->find(*s)) {
+          csd.replaceKey(k, t->space);
+        }
+      }
+    }
+  }
+
+  static QPDFObjectHandle patternOf(QPDFObjectHandle space) {
+    QPDFObjectHandle arr = QPDFObjectHandle::newArray();
+    arr.appendItem(QPDFObjectHandle::newName("/Pattern"));
+    arr.appendItem(space);
+    return arr;
+  }
+
   void retireSpaces() {
     for (QPDFObjectHandle res : pendingSpaces) {
       QPDFObjectHandle csd = res.getKey("/ColorSpace");
@@ -1057,7 +1333,7 @@ class Converter {
     QPDFObjectHandle r = f.getDict().getKey("/Resources");
     if (r.isDictionary()) resources(r, depth + 1);
     else r = parentRes;
-    if (!remap) group(f);
+    if (!remap && !inks) group(f);
     rewrite(f, r, 0, false);
   }
 
@@ -1124,9 +1400,11 @@ class Converter {
     SpacePtr s = e.resolve(cs, res);
     if (!s || s->fam == Space::kPattern) return;
     unsigned cls = imageClass(img);
-    ColorRule::Action a;
-    int intent;
-    if (!e.decide(cls, *s, a, intent)) return;
+    ColorRule::Action a = ColorRule::kConvert;
+    int intent = -1;
+    const Target* ink = inks ? inks->find(s->fam == Space::kIndexed && s->base ? *s->base : *s) : nullptr;
+    if (inks ? !ink : !e.decide(cls, *s, a, intent)) return;
+    int dn = ink ? ink->n : e.destComponents();
     if (intent < 0) intent = intentOf(d.getKey("/Intent"));
     if (a == ColorRule::kDecalibrate || a == ColorRule::kTag) {
       QPDFObjectHandle target = cs;
@@ -1149,19 +1427,22 @@ class Converter {
       int bn = s->base->n;
       int entries = s->hival + 1;
       std::string table;
-      table.reserve(entries * e.destComponents());
+      table.reserve(entries * dn);
       for (int i = 0; i < entries; ++i) {
-        double in = i, out[4];
-        if (!e.convertValues(*s, &in, out, a, intent)) {
+        double in = i, out[32], row[32] = {0};
+        for (int c = 0; ink && c < bn && c < 32; ++c) {
+          size_t off = static_cast<size_t>(i) * bn + c;
+          row[c] = off < s->lookup.size() ? static_cast<unsigned char>(s->lookup[off]) / 255.0 : 0;
+        }
+        if (ink ? !ink->conv(row, out) : !e.convertValues(*s, &in, out, a, intent)) {
           fail("indexed palette could not be converted");
           return;
         }
-        for (int c = 0; c < e.destComponents(); ++c) table += static_cast<char>(std::lround(out[c] * 255));
+        for (int c = 0; c < dn; ++c) table += static_cast<char>(std::lround(encoded(ink, c, out[c]) * 255));
       }
-      (void)bn;
       QPDFObjectHandle ncs = QPDFObjectHandle::newArray();
       ncs.appendItem(QPDFObjectHandle::newName("/Indexed"));
-      ncs.appendItem(e.destSpaceObject());
+      ncs.appendItem(ink ? ink->space : e.destSpaceObject());
       ncs.appendItem(QPDFObjectHandle::newInteger(s->hival));
       ncs.appendItem(QPDFObjectHandle::newString(table));
       d.replaceKey("/ColorSpace", ncs);
@@ -1176,18 +1457,19 @@ class Converter {
     }
     SpacePtr eff = s->fam == Space::kIndexed ? s->base : s;
     size_t pixels = static_cast<size_t>(raw.width) * raw.height;
-    std::string out(pixels * e.destComponents(), '\0');
-    if (!e.convertPixels(*eff, reinterpret_cast<const unsigned char*>(raw.samples.data()),
-                         reinterpret_cast<unsigned char*>(&out[0]), pixels, a, intent)) {
+    std::string out(pixels * dn, '\0');
+    if (ink ? !inkPixels(*ink, eff->n, raw.samples, pixels, out)
+            : !e.convertPixels(*eff, reinterpret_cast<const unsigned char*>(raw.samples.data()),
+                               reinterpret_cast<unsigned char*>(&out[0]), pixels, a, intent)) {
       fail("image pixels could not be converted");
       return;
     }
     bool lossy = cls == ColorRule::kImageLossy;
     std::string enc;
     const char* filter = nullptr;
-    if (lossy && pixels > 4096) {
-      enc = e.destComponents() == 4 ? encodeCmykJpeg(out, raw.width, raw.height, 90)
-                                    : encodeJpeg(out, raw.width, raw.height, e.destComponents(), 90);
+    if (lossy && pixels > 4096 && (dn == 1 || dn == 3 || dn == 4)) {
+      enc = dn == 4 ? encodeCmykJpeg(out, raw.width, raw.height, 90)
+                    : encodeJpeg(out, raw.width, raw.height, dn, 90);
       if (!enc.empty()) filter = "/DCTDecode";
     }
     if (!filter) {
@@ -1199,7 +1481,17 @@ class Converter {
     } else {
       img.replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
     }
-    d.replaceKey("/ColorSpace", e.destSpaceObject());
+    QPDFObjectHandle matte = d.getKey("/SMask").isStream() ? d.getKey("/SMask").getDict().getKey("/Matte") : QPDFObjectHandle();
+    if (matte.isArray() && matte.getArrayNItems() == eff->n) {
+      double in[32], mv[32];
+      for (int c = 0; c < eff->n; ++c) in[c] = numOf(matte.getArrayItem(c), 0);
+      if (ink ? ink->conv(in, mv) : e.convertValues(*eff, in, mv, a, intent)) {
+        QPDFObjectHandle nm = QPDFObjectHandle::newArray();
+        for (int c = 0; c < dn; ++c) nm.appendItem(QPDFObjectHandle::newReal(mv[c], 4));
+        d.getKey("/SMask").getDict().replaceKey("/Matte", nm);
+      }
+    }
+    d.replaceKey("/ColorSpace", ink ? ink->space : e.destSpaceObject());
     d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
     d.replaceKey("/Width", QPDFObjectHandle::newInteger(raw.width));
     d.replaceKey("/Height", QPDFObjectHandle::newInteger(raw.height));
@@ -1207,6 +1499,30 @@ class Converter {
     d.removeKey("/DecodeParms");
     if (d.getKey("/Mask").isArray()) d.removeKey("/Mask");
     ++e.stats.images;
+  }
+
+  static double encoded(const Target* ink, int c, double v) {
+    if (ink && ink->space.isArray() && nameIs(ink->space.getArrayItem(0), "/Lab")) v = c == 0 ? v / 100 : (v + 100) / 200;
+    return std::min(std::max(v, 0.0), 1.0);
+  }
+
+  static bool inkPixels(const Target& t, int n, const std::string& in, size_t pixels, std::string& out) {
+    std::map<std::string, std::string> memo;
+    double vin[32], vout[32];
+    for (size_t p = 0; p < pixels; ++p) {
+      std::string key = in.substr(p * n, n);
+      auto it = memo.find(key);
+      if (it == memo.end()) {
+        for (int c = 0; c < n; ++c) vin[c] = static_cast<unsigned char>(key[c]) / 255.0;
+        if (!t.conv(vin, vout)) return false;
+        std::string val(t.n, '\0');
+        for (int c = 0; c < t.n; ++c) val[c] = static_cast<char>(std::lround(encoded(&t, c, vout[c]) * 255));
+        if (memo.size() >= 65536) memo.clear();
+        it = memo.emplace(std::move(key), std::move(val)).first;
+      }
+      std::memcpy(&out[p * t.n], it->second.data(), t.n);
+    }
+    return true;
   }
 
   static int intentOf(QPDFObjectHandle n) { return intentOfName(nameOf(n)); }
@@ -1224,9 +1540,10 @@ class Converter {
     if (!d.isDictionary() || !visited.enter(sh)) return;
     SpacePtr s = e.resolve(d.getKey("/ColorSpace"), res);
     if (!s || s->fam == Space::kPattern) return;
-    ColorRule::Action a;
-    int intent;
-    if (!e.decide(ColorRule::kShading, *s, a, intent)) return;
+    ColorRule::Action a = ColorRule::kConvert;
+    int intent = -1;
+    const Target* ink = inks ? inks->find(*s) : nullptr;
+    if (inks ? !ink : !e.decide(ColorRule::kShading, *s, a, intent)) return;
     if (a == ColorRule::kConvertAlternate) return;
     if (a == ColorRule::kDecalibrate || a == ColorRule::kTag) {
       QPDFObjectHandle repl;
@@ -1243,8 +1560,14 @@ class Converter {
     }
     int type = d.getKey("/ShadingType").isInteger() ? static_cast<int>(d.getKey("/ShadingType").getIntValue()) : 0;
     QPDFObjectHandle fnObj = d.getKey("/Function");
-    int dn = e.destComponents();
-    auto conv = [&](const double* in, double* out) { return e.convertValues(*s, in, out, a, intent); };
+    int dn = ink ? ink->n : e.destComponents();
+    if (ink && ink->space.isArray() && nameIs(ink->space.getArrayItem(0), "/Lab")) {
+      fail("shading cannot be painted in Lab");
+      return;
+    }
+    auto conv = [&](const double* in, double* out) {
+      return ink ? ink->conv(in, out) : e.convertValues(*s, in, out, a, intent);
+    };
     if (!fnObj.isNull()) {
       std::unique_ptr<PdfFunction> fn = PdfFunction::loadArray(fnObj);
       if (!fn) {
@@ -1287,7 +1610,7 @@ class Converter {
       }
       d.replaceKey("/Function", nf);
     } else if (type >= 4 && type <= 7 && sh.isStream()) {
-      if (!meshVertices(sh, *s, conv)) {
+      if (!meshVertices(sh, *s, dn, conv)) {
         fail("mesh shading vertex colours could not be converted");
         return;
       }
@@ -1296,7 +1619,7 @@ class Converter {
     }
     QPDFObjectHandle bg = d.getKey("/Background");
     if (bg.isArray() && bg.getArrayNItems() == s->n) {
-      double in[32], out[4];
+      double in[32], out[32];
       for (int i = 0; i < s->n; ++i) in[i] = numOf(bg.getArrayItem(i), 0);
       if (conv(in, out)) {
         QPDFObjectHandle nb = QPDFObjectHandle::newArray();
@@ -1306,11 +1629,11 @@ class Converter {
         d.removeKey("/Background");
       }
     }
-    d.replaceKey("/ColorSpace", e.destSpaceObject());
+    d.replaceKey("/ColorSpace", ink ? ink->space : e.destSpaceObject());
     ++e.stats.shadings;
   }
 
-  bool meshVertices(QPDFObjectHandle sh, const Space& s,
+  bool meshVertices(QPDFObjectHandle sh, const Space& s, int dn,
                     const std::function<bool(const double*, double*)>& conv) {
     QPDFObjectHandle d = sh.getDict();
     int type = static_cast<int>(d.getKey("/ShadingType").getIntValue());
@@ -1333,7 +1656,6 @@ class Converter {
     } catch (...) {
       return false;
     }
-    int dn = e.destComponents();
     double maxComp = static_cast<double>((1ULL << bpcomp) - 1);
     for (int alignEach : {type == 4 ? 1 : 0, type == 4 ? 0 : 1}) {
       BitReader r(data);
@@ -1362,7 +1684,7 @@ class Converter {
           w.write(bpc, y);
         }
         for (int c = 0; c < colours && ok; ++c) {
-          double in[32], out[4];
+          double in[32], out[32];
           for (int k = 0; k < n; ++k) {
             unsigned long long v;
             if (!r.read(bpcomp, v)) {
@@ -1412,7 +1734,6 @@ class Converter {
       if (t == TT::tt_inline_image) {
         flushPath();
         flushOperands();
-        if (inlineIsMask) emitFor(ColorRule::kImageLossless, true, false);
         writeToken(tok);
         return;
       }
@@ -1452,7 +1773,8 @@ class Converter {
           stack.pop_back();
         }
       } else if (op == "BI") {
-        inlineIsMask = false;
+        flushOperands();
+        return;
       } else if (op == "ri") {
         cur.intent = intentOfName(lastName());
       } else if (op == "cs" || op == "CS") {
@@ -1498,11 +1820,14 @@ class Converter {
           }
         }
       } else if (op == "ID") {
-        for (const auto& o : operands) {
-          if (o.getType() == TT::tt_name && (o.getValue() == "/IM" || o.getValue() == "/ImageMask")) {
-            inlineIsMask = true;
+        for (size_t i = 0; i + 1 < operands.size(); ++i) {
+          if (operands[i].getType() == TT::tt_name && (operands[i].getValue() == "/IM" || operands[i].getValue() == "/ImageMask")) {
+            auto v = i + 1;
+            while (v + 1 < operands.size() && operands[v].getType() == TT::tt_space) ++v;
+            if (operands[v].getValue() == "true") emitFor(ColorRule::kImageLossless, true, false);
           }
         }
+        write("BI ");
       }
       flushOperands();
       writeToken(tok);
@@ -1553,6 +1878,7 @@ class Converter {
       if (!sd.space) return original(sd, fill);
       const Space& sp = *sd.space;
       if (c.remap) return remapped(sd, fill, cls);
+      if (c.inks) return inked(sd, fill);
       if (sp.fam == Space::kPattern) {
         if (sd.pattern.empty() || !sp.base) return original(sd, fill);
         ColorRule::Action a;
@@ -1605,6 +1931,26 @@ class Converter {
         return key + (fill ? " cs " : " CS ") + v + (fill ? "scn" : "SCN");
       }
       return v + (dn == 4 ? (fill ? "k" : "K") : dn == 3 ? (fill ? "rg" : "RG") : (fill ? "g" : "G"));
+    }
+
+    std::string inked(const Side& sd, bool fill) {
+      const Space& sp = *sd.space;
+      bool pattern = sp.fam == Space::kPattern;
+      if (pattern && (!sp.base || sd.pattern.empty())) return original(sd, fill);
+      const Target* t = c.inks->find(pattern ? *sp.base : sp);
+      if (!t || static_cast<int>(sd.vals.size()) < (pattern ? sp.base->n : sp.n)) return original(sd, fill);
+      double out[32];
+      if (!t->conv(sd.vals.data(), out)) {
+        c.fail("colour value could not be converted");
+        return original(sd, fill);
+      }
+      ++c.e.stats.ops;
+      std::string v;
+      for (int i = 0; i < t->n; ++i) v += fmtNum(out[i]) + " ";
+      if (!pattern && t->space.isName() && t->space.getName() == "/DeviceCMYK") return v + (fill ? "k" : "K");
+      QPDFObjectHandle space = pattern ? patternOf(t->space) : t->space;
+      return resourceName(space, "/KuraInk" + std::to_string(fnv1a32(space.unparse()) % 1000000)) +
+             (fill ? " cs " : " CS ") + v + (pattern ? sd.pattern + " " : "") + (fill ? "scn" : "SCN");
     }
 
     std::string remapped(const Side& sd, bool fill, unsigned cls) {
@@ -1680,7 +2026,7 @@ class Converter {
         for (unsigned b : {1u, 2u}) {
           ColorRule::Action a;
           int i;
-          if (!c.e.decide(b, *sd.space, a, i)) all = false;
+          if (!c.remap && !c.inks && !c.e.decide(b, *sd.space, a, i)) all = false;
         }
         std::string want = all ? converted(sd, side == 0, ColorRule::kVector) : original(sd, side == 0);
         if (!want.empty() && want != em) {
@@ -1731,7 +2077,6 @@ class Converter {
     QPDFObjectHandle res;
     unsigned forced;
     bool passthrough = false;
-    bool inlineIsMask = false;
     std::vector<QPDFTokenizer::Token> operands;
     std::vector<QPDFTokenizer::Token> path;
     State cur;
@@ -1774,6 +2119,7 @@ class Converter {
   Ctx& ctx;
   Engine& e;
   const ColorRemap* remap;
+  InkMapper* inks;
   Visited visited;
   std::set<QPDFObjGen> visitedStreams;
   std::vector<QPDFObjectHandle> pendingSpaces;
@@ -2042,6 +2388,35 @@ double deltaE2000(const double* a, const double* b) {
   return std::sqrt(std::pow(dLp / Sl, 2) + std::pow(dCp / Sc, 2) + std::pow(dHp / Sh, 2) + Rt * (dCp / Sc) * (dHp / Sh));
 }
 
+static void chosenPages(Ctx& ctx, Converter& conv) {
+  std::vector<QPDFPageObjectHelper> all;
+  if (!ctx.fixPages) all = QPDFPageDocumentHelper(ctx.pdf).getAllPages();
+  std::vector<QPDFPageObjectHelper>& pages = ctx.fixPages ? *ctx.fixPages : all;
+  for (size_t k = 0; k < pages.size(); ++k) {
+    PageScope scope(ctx, (ctx.fixPages ? (*ctx.fixPageNumbers)[k] : static_cast<int>(k)) + 1);
+    conv.page(pages[k]);
+  }
+}
+
+int mapInks(Ctx& ctx, const std::vector<InkRule>& rules, std::set<std::string>& used, std::set<std::string>& failures) {
+  static const ColorJob plain = [] {
+    ColorJob j;
+    j.enabled = true;
+    j.preserveBlack = false;
+    return j;
+  }();
+  Engine e(ctx, plain);
+  std::string err;
+  if (!e.init(err)) return 0;
+  InkMapper inks(ctx, e, rules);
+  Converter conv(ctx, e, nullptr, &inks);
+  chosenPages(ctx, conv);
+  if (!e.stats.failures) conv.retireInks();
+  used = inks.used;
+  failures = e.stats.failReasons;
+  return e.stats.ops + e.stats.images + e.stats.shadings;
+}
+
 int remapContentColors(Ctx& ctx, const ColorRemap& fn) {
   static const ColorJob plain = [] {
     ColorJob j;
@@ -2051,13 +2426,8 @@ int remapContentColors(Ctx& ctx, const ColorRemap& fn) {
   Engine e(ctx, plain);
   std::string err;
   if (!e.init(err)) return 0;
-  QPDFPageDocumentHelper dh(ctx.pdf);
   Converter conv(ctx, e, &fn);
-  int pageNo = 0;
-  for (auto& ph : dh.getAllPages()) {
-    PageScope scope(ctx, ++pageNo);
-    conv.page(ph);
-  }
+  chosenPages(ctx, conv);
   return e.stats.ops;
 }
 

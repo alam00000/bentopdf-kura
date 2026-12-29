@@ -1534,23 +1534,6 @@ void applyProfileFixes(Options& opt, std::vector<Issue>& notes) {
     if (f.id == "color.convert") {
       scheduleColorConvert(opt, f);
       scheduled(f, "colour conversion scheduled");
-    } else if (f.id == "image.downsample") {
-      double target = fixParamNum(f, "target");
-      double above = fixParamNum(f, "above");
-      if (target > 0 && (opt.imageMaxPpi <= 0 || target < opt.imageMaxPpi)) opt.imageMaxPpi = target;
-      opt.imageDownsampleAbovePpi = std::max(above, opt.imageMaxPpi);
-      opt.imageDownsampleKind = fixParam(f, "kind");
-      scheduled(f, "images above " + fmtFixed(opt.imageDownsampleAbovePpi, 0) + " ppi are reduced to " + fmtFixed(target, 0) + " ppi");
-    } else if (f.id == "image.upsample") {
-      double target = fixParamNum(f, "target"), below = fixParamNum(f, "below");
-      if (target > 0) {
-        opt.imageUpsampleToPpi = target;
-        opt.imageUpsampleBelowPpi = below > 0 ? below : target;
-      }
-      scheduled(f, "images below " + fmtFixed(opt.imageUpsampleBelowPpi, 0) + " ppi are raised");
-    } else if (f.id == "font.to_outlines") {
-      opt.outlineFonts = true;
-      scheduled(f, "text will be drawn as outlines");
     } else if (f.id == "document.linearize") {
       opt.linearize = true;
       scheduled(f, "output will be linearized for fast web view");

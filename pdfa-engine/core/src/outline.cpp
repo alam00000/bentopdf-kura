@@ -8,6 +8,8 @@
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -39,9 +41,46 @@ struct OutFont {
   std::map<uint32_t, double> cidWidths;
   double dw = 1000;
   std::string cid2gid;
+  std::map<uint32_t, uint32_t> glyphOfCid;
   std::set<uint32_t> mappedCodes;
   std::set<uint32_t> reverseGids;
+  std::vector<CmapSpace> spaces;
+  std::map<uint32_t, int> code2cid;
+  double top = 880, down = -1000;
+  std::map<uint32_t, std::array<double, 3>> tall;
 };
+
+struct Shown {
+  uint32_t code;
+  bool space;
+};
+
+std::vector<Shown> decoded(const OutFont& of, const std::string& bytes) {
+  std::vector<Shown> out;
+  auto take = [&](size_t i, size_t n) {
+    uint32_t c = 0;
+    for (size_t b = 0; b < n && i + b < bytes.size(); ++b) c = c << 8 | static_cast<unsigned char>(bytes[i + b]);
+    return c;
+  };
+  if (of.spaces.empty()) {
+    size_t step = of.cid ? 2 : 1;
+    for (size_t i = 0; i + step <= bytes.size(); i += step) out.push_back({take(i, step), !of.cid && take(i, step) == 32});
+    return out;
+  }
+  for (size_t i = 0; i < bytes.size();) {
+    size_t len = 0;
+    for (size_t n = 1; n <= 4 && !len && i + n <= bytes.size(); ++n) {
+      for (const CmapSpace& sp : of.spaces) {
+        if (sp.bytes == static_cast<int>(n) && take(i, n) >= sp.lo && take(i, n) <= sp.hi) len = n;
+      }
+    }
+    if (!len) len = static_cast<size_t>(std::max(1, of.spaces.front().bytes));
+    auto it = of.code2cid.find(take(i, len));
+    out.push_back({it == of.code2cid.end() ? 0 : static_cast<uint32_t>(it->second), len == 1 && take(i, 1) == 32});
+    i += len;
+  }
+  return out;
+}
 
 std::set<uint32_t> parseToUnicodeCodes(QPDFObjectHandle tu) {
   std::set<uint32_t> mapped;
@@ -165,7 +204,7 @@ void parseCidWidths(QPDFObjectHandle w, std::map<uint32_t, double>& out) {
   }
 }
 
-std::shared_ptr<OutFont> buildOutFont(FtLib& lib, QPDFObjectHandle font) {
+std::shared_ptr<OutFont> buildOutFont(FtLib& lib, QPDFObjectHandle font, bool every) {
   auto of = std::make_shared<OutFont>();
   std::string subtype = nameOf(font.getKey("/Subtype"));
   if (subtype == "/Type3") return of;
@@ -174,7 +213,12 @@ std::shared_ptr<OutFont> buildOutFont(FtLib& lib, QPDFObjectHandle font) {
     QPDFObjectHandle enc = font.getKey("/Encoding");
     if (!nameIs(enc, "/Identity-H")) {
       if (nameIs(enc, "/Identity-V")) of->vertical = true;
-      return of;
+      if (!every) return of;
+      std::string name = enc.isStream() ? nameOf(enc.getDict().getKey("/CMapName")) : nameOf(enc);
+      of->vertical = of->vertical || name == "/V" || (name.size() > 2 && name.compare(name.size() - 2, 2, "-V") == 0) ||
+                     (enc.isStream() && numOf(enc.getDict().getKey("/WMode"), 0) == 1);
+      bool complete = true;
+      if (!nameIs(enc, "/Identity-V") && (!loadEncodingCmap(enc, of->spaces, of->code2cid, nullptr, &complete, nullptr) || !complete)) return of;
     }
     QPDFObjectHandle df = font.getKey("/DescendantFonts");
     if (!df.isArray() || df.getArrayNItems() != 1 || !df.getArrayItem(0).isDictionary()) {
@@ -189,6 +233,29 @@ std::shared_ptr<OutFont> buildOutFont(FtLib& lib, QPDFObjectHandle font) {
     of->upem = of->face->face->units_per_EM ? of->face->face->units_per_EM : 1000;
     if (cf.getKey("/DW").isNumber()) of->dw = cf.getKey("/DW").getNumericValue();
     parseCidWidths(cf.getKey("/W"), of->cidWidths);
+    if (of->vertical) {
+      QPDFObjectHandle dw2 = cf.getKey("/DW2"), w2 = cf.getKey("/W2");
+      if (dw2.isArray() && dw2.getArrayNItems() == 2) {
+        of->top = numOf(dw2.getArrayItem(0), 880);
+        of->down = numOf(dw2.getArrayItem(1), -1000);
+      }
+      auto three = [](QPDFObjectHandle a, int i) {
+        return std::array<double, 3>{numOf(a.getArrayItem(i), -1000), numOf(a.getArrayItem(i + 1), 0), numOf(a.getArrayItem(i + 2), 880)};
+      };
+      for (int i = 0; w2.isArray() && i + 1 < w2.getArrayNItems();) {
+        uint32_t c = static_cast<uint32_t>(numOf(w2.getArrayItem(i), 0));
+        QPDFObjectHandle next = w2.getArrayItem(i + 1);
+        if (next.isArray()) {
+          for (int k = 0; k + 2 < next.getArrayNItems(); k += 3) of->tall[c++] = three(next, k);
+          i += 2;
+        } else {
+          if (i + 4 >= w2.getArrayNItems()) break;
+          uint32_t last = std::min<uint32_t>(65535, static_cast<uint32_t>(numOf(next, 0)));
+          for (; c <= last; ++c) of->tall[c] = three(w2, i + 2);
+          i += 5;
+        }
+      }
+    }
     QPDFObjectHandle c2g = cf.getKey("/CIDToGIDMap");
     if (c2g.isStream()) {
       try {
@@ -197,6 +264,12 @@ std::shared_ptr<OutFont> buildOutFont(FtLib& lib, QPDFObjectHandle font) {
       } catch (...) {
         of->loadable = false;
         return of;
+      }
+    }
+    if (FT_IS_CID_KEYED(of->face->face)) {
+      for (FT_Long g = 0; g < of->face->face->num_glyphs; ++g) {
+        FT_UInt cid = 0;
+        if (FT_Get_CID_From_Glyph_Index(of->face->face, static_cast<FT_UInt>(g), &cid) == 0) of->glyphOfCid[cid] = FT_IS_SFNT(of->face->face) ? static_cast<uint32_t>(g) : cid;
       }
     }
     of->mappedCodes = parseToUnicodeCodes(font.getKey("/ToUnicode"));
@@ -234,6 +307,10 @@ std::shared_ptr<OutFont> buildOutFont(FtLib& lib, QPDFObjectHandle font) {
 
 uint32_t gidForCode(const OutFont& of, uint32_t code) {
   if (of.cid) {
+    if (!of.glyphOfCid.empty()) {
+      auto it = of.glyphOfCid.find(code);
+      return it == of.glyphOfCid.end() ? 0 : it->second;
+    }
     if (of.cid2gid.empty()) return code;
     size_t idx = static_cast<size_t>(code) * 2;
     if (idx + 1 >= of.cid2gid.size()) return 0;
@@ -278,10 +355,10 @@ double widthForCode(const OutFont& of, uint32_t code, uint32_t gid) {
     return of.dw;
   }
   int idx = static_cast<int>(code) - of.firstChar;
-  if (idx >= 0 && idx < static_cast<int>(of.widths.size()) && of.widths[idx] > 0) {
+  if (idx >= 0 && idx < static_cast<int>(of.widths.size())) {
     return of.widths[idx];
   }
-  if (of.missingWidth > 0) return of.missingWidth;
+  if (of.missingWidth > 0 || !of.widths.empty()) return of.missingWidth;
   FT_Face face = of.face->face;
   if (gid && FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) == 0) {
     return face->glyph->advance.x * 1000.0 / of.upem;
@@ -322,6 +399,7 @@ struct GlyphEmitter {
   Mat trm;
   double scale;
   double hscale;
+  int digits;
 
   static int moveTo(const FT_Vector* to, void* user) {
     auto* g = static_cast<GlyphEmitter*>(user);
@@ -363,18 +441,19 @@ struct GlyphEmitter {
     x = trm.a * u + trm.c * v + trm.e;
     y = trm.b * u + trm.d * v + trm.f;
   }
+  std::string num(double v) const { return fmtFixed(v, digits); }
   void point(double gx, double gy, const char* op) {
     double x, y;
     map(gx, gy, x, y);
-    out += fmtNum(x) + " " + fmtNum(y) + " " + op + "\n";
+    out += num(x) + " " + num(y) + " " + op + "\n";
   }
   void curve(double x1, double y1, double x2, double y2, double x3, double y3) {
     double a, b, c, d, e, f;
     map(x1, y1, a, b);
     map(x2, y2, c, d);
     map(x3, y3, e, f);
-    out += fmtNum(a) + " " + fmtNum(b) + " " + fmtNum(c) + " " + fmtNum(d) + " " +
-           fmtNum(e) + " " + fmtNum(f) + " c\n";
+    out += num(a) + " " + num(b) + " " + num(c) + " " + num(d) + " " +
+           num(e) + " " + num(f) + " c\n";
   }
 
   double curX = 0, curY = 0;
@@ -538,7 +617,7 @@ struct OutlineFilter : public QPDFObjectHandle::TokenFilter {
       if (isShowOp(op)) {
         const OutFont* of = fontOf(sim.fontName);
         if (of && of->flagged) need = true;
-        if (!of || !of->loadable || of->vertical) {
+        if (!of || !of->loadable) {
           bool hasString = false;
           for (const auto& a : args) {
             if (a.getType() == QPDFTokenizer::tt_string) hasString = true;
@@ -555,28 +634,30 @@ struct OutlineFilter : public QPDFObjectHandle::TokenFilter {
                     const OutFont& of,
                     TextState& st, Mat& tm) {
     FT_Face face = of.face->face;
-    size_t step = of.cid ? 2 : 1;
-    for (size_t i = 0; i + step <= bytes.size(); i += step) {
-      uint32_t code;
-      if (of.cid) {
-        code = (static_cast<unsigned char>(bytes[i]) << 8) |
-               static_cast<unsigned char>(bytes[i + 1]);
-      } else {
-        code = static_cast<unsigned char>(bytes[i]);
-      }
+    for (const Shown& shown : decoded(of, bytes)) {
+      uint32_t code = shown.code;
       uint32_t gid = gidForCode(of, code);
       double w1000 = widthForCode(of, code, gid);
       int mode = st.renderMode;
       bool paints = mode == 0 || mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6;
       bool clips = mode >= 4 && mode <= 7;
-      if ((paints || clips) && gid &&
+      if ((paints || clips) && (gid || of.cid || code != 32) &&
           FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) == 0 &&
           face->glyph->format == FT_GLYPH_FORMAT_OUTLINE &&
           face->glyph->outline.n_contours > 0) {
         Mat withRise = tm;
         withRise.e = tm.c * st.rise + tm.e;
         withRise.f = tm.d * st.rise + tm.f;
-        GlyphEmitter em{out, withRise, st.size / of.upem, st.hscale / 100.0};
+        if (of.vertical) {
+          auto it = of.tall.find(code);
+          Mat origin;
+          origin.e = -(it == of.tall.end() ? w1000 / 2 : it->second[1]) / 1000 * st.size * st.hscale / 100;
+          origin.f = -(it == of.tall.end() ? of.top : it->second[2]) / 1000 * st.size;
+          withRise = mul(origin, withRise);
+        }
+        double tall = std::fabs(st.size) * std::max(std::hypot(tm.a, tm.b), std::hypot(tm.c, tm.d));
+        int digits = tall > 0 ? std::clamp(static_cast<int>(4 - std::floor(std::log10(tall))), 3, 6) : 4;
+        GlyphEmitter em{out, withRise, st.size / of.upem, st.hscale / 100.0, digits};
         FT_Outline_Funcs funcs;
         funcs.move_to = GlyphEmitter::moveTo;
         funcs.line_to = GlyphEmitter::lineTo;
@@ -597,10 +678,15 @@ struct OutlineFilter : public QPDFObjectHandle::TokenFilter {
         }
       }
       double adv = (w1000 / 1000.0 * st.size + st.charSpace +
-                    (!of.cid && code == 32 ? st.wordSpace : 0)) *
+                    (shown.space ? st.wordSpace : 0)) *
                    st.hscale / 100.0;
       Mat shift;
-      shift.e = adv;
+      if (of.vertical) {
+        auto it = of.tall.find(code);
+        shift.f = (it == of.tall.end() ? of.down : it->second[0]) / 1000 * st.size + st.charSpace + (shown.space ? st.wordSpace : 0);
+      } else {
+        shift.e = adv;
+      }
       tm = mul(shift, tm);
       ++runs;
     }
@@ -714,7 +800,7 @@ struct OutlineFilter : public QPDFObjectHandle::TokenFilter {
                 double adj = std::atof(a.getValue().c_str());
                 double tx = -adj / 1000.0 * ts.size * ts.hscale / 100.0;
                 Mat shift;
-                shift.e = tx;
+                (of->vertical ? shift.f : shift.e) = of->vertical ? -adj / 1000.0 * ts.size : tx;
                 tm = mul(shift, tm);
               }
             }
@@ -789,7 +875,6 @@ struct UsageScanner : public QPDFObjectHandle::ParserCallbacks {
     } else if (op == "Tj" || op == "TJ" || op == "'" || op == "\"") {
       auto fit = fonts.find(curFont);
       if (fit != fonts.end()) {
-        bool cid = fit->second->cid;
         for (auto& o : operands) {
           std::vector<std::string> strs;
           if (o.isString()) strs.push_back(o.getStringValue());
@@ -801,14 +886,7 @@ struct UsageScanner : public QPDFObjectHandle::ParserCallbacks {
             }
           }
           for (const std::string& s : strs) {
-            if (cid) {
-              for (size_t i = 0; i + 1 < s.size(); i += 2) {
-                used[curFont].insert((static_cast<unsigned char>(s[i]) << 8) |
-                                     static_cast<unsigned char>(s[i + 1]));
-              }
-            } else {
-              for (unsigned char c : s) used[curFont].insert(c);
-            }
+            for (const Shown& c : decoded(*fit->second, s)) used[curFont].insert(c.code);
           }
         }
       }
@@ -822,7 +900,7 @@ struct UsageScanner : public QPDFObjectHandle::ParserCallbacks {
 void outlineHolder(Ctx& ctx, FtLib& lib, QPDFObjectHandle holder, QPDFObjectHandle res,
                    std::map<QPDFObjGen, std::shared_ptr<OutFont>>& cache, Visited& visited,
                    int& runs, int& fontsFlagged, std::set<QPDFObjGen>& flaggedSet,
-                   int depth = 0) {
+                   std::set<std::string>* left = nullptr, int depth = 0) {
   if (depth > kMaxResourceNest || !res.isDictionary()) return;
   std::map<std::string, std::shared_ptr<OutFont>> fonts;
   QPDFObjectHandle fd = res.getKey("/Font");
@@ -834,11 +912,11 @@ void outlineHolder(Ctx& ctx, FtLib& lib, QPDFObjectHandle holder, QPDFObjectHand
       if (fnt.isIndirect()) {
         auto it = cache.find(fnt.getObjGen());
         if (it == cache.end()) {
-          it = cache.emplace(fnt.getObjGen(), buildOutFont(lib, fnt)).first;
+          it = cache.emplace(fnt.getObjGen(), buildOutFont(lib, fnt, left != nullptr)).first;
         }
         info = it->second;
       } else {
-        info = buildOutFont(lib, fnt);
+        info = buildOutFont(lib, fnt, left != nullptr);
       }
       fonts[k] = info;
     }
@@ -847,7 +925,7 @@ void outlineHolder(Ctx& ctx, FtLib& lib, QPDFObjectHandle holder, QPDFObjectHand
   for (auto& kv : fonts) {
     if (kv.second->loadable) anyLoadable = true;
   }
-  if (anyLoadable) {
+  if (anyLoadable || left) {
     std::map<std::string, std::set<uint32_t>> used;
     UsageScanner scan(used, fonts);
     try {
@@ -861,7 +939,13 @@ void outlineHolder(Ctx& ctx, FtLib& lib, QPDFObjectHandle holder, QPDFObjectHand
     }
     for (auto& kv : used) {
       auto fit = fonts.find(kv.first);
+      if (left && fit != fonts.end() && !fit->second->loadable) left->insert(nameOf(fd.getKey(kv.first).getKey("/BaseFont")));
       if (fit == fonts.end() || !fit->second->loadable || fit->second->flagged) continue;
+      if (left) {
+        fit->second->flagged = true;
+        ++fontsFlagged;
+        continue;
+      }
       for (uint32_t code : kv.second) {
         if (!codeMappable(*fit->second, code)) {
           fit->second->flagged = true;
@@ -908,11 +992,22 @@ void outlineHolder(Ctx& ctx, FtLib& lib, QPDFObjectHandle holder, QPDFObjectHand
           visited.enter(xo)) {
         QPDFObjectHandle inner = xo.getDict().getKey("/Resources");
         outlineHolder(ctx, lib, xo, inner.isDictionary() ? inner : res, cache, visited,
-                      runs, fontsFlagged, flaggedSet, depth + 1);
+                      runs, fontsFlagged, flaggedSet, left, depth + 1);
       }
     }
   }
 }
+}
+
+int outlineAllText(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages, std::set<std::string>& left) {
+  FtLib lib;
+  std::map<QPDFObjGen, std::shared_ptr<OutFont>> cache;
+  Visited visited;
+  std::set<QPDFObjGen> flagged;
+  int runs = 0, fonts = 0;
+  for (auto& ph : pages)
+    outlineHolder(ctx, lib, ph.getObjectHandle(), ph.getAttribute("/Resources", false), cache, visited, runs, fonts, flagged, &left);
+  return runs;
 }
 
 void passOutlineFonts(Ctx& ctx) {

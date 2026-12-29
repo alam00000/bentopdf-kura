@@ -162,6 +162,7 @@ thread_local const std::set<QPDFObjGen>* tReached = nullptr;
 thread_local bool tWholeLargeReals = false;
 thread_local int tPart = 0;
 thread_local bool tStrictX = false;
+thread_local bool tInlineLength = false;
 thread_local bool tLaxIntent = false;
 void violation() {
   if (tViolations) ++*tViolations;
@@ -392,6 +393,9 @@ class ContentFixFilter : public QPDFObjectHandle::TokenFilter {
       if (!bad && (op == "BDC" || op == "DP") && secondOperand != QPDFTokenizer::tt_name &&
           secondOperand != QPDFTokenizer::tt_dict_open)
         bad = true;
+      if (!bad && !tViolations && knowPatterns && (op == "BDC" || op == "DP") && secondOperand == QPDFTokenizer::tt_name &&
+          !known["/Properties"].count(lastNameVal))
+        bad = true;
       if (op == "BMC" || op == "BDC") markDropped.push_back(bad);
       if (op == "EMC") {
         bool dropEmc = markDropped.empty() || markDropped.back();
@@ -569,6 +573,17 @@ class ContentFixFilter : public QPDFObjectHandle::TokenFilter {
         changed = true;
       }
     }
+    if (tInlineLength) {
+      QPDFObjectHandle len = dict.getKey("/L");
+      if (len.isNull()) len = dict.getKey("/Length");
+      size_t end = data.size();
+      while (end > 0 && std::isspace(static_cast<unsigned char>(data[end - 1]))) --end;
+      long long said = len.isInteger() ? len.getIntValue() : -1;
+      if (said < static_cast<long long>(end) || said > static_cast<long long>(data.size()) + 1) {
+        violation();
+        changed = true;
+      }
+    }
     static const std::map<std::string, std::string> kToAbbrev = {
         {"/AHx", "/AHx"}, {"/ASCIIHexDecode", "/AHx"},
         {"/A85", "/A85"}, {"/ASCII85Decode", "/A85"},
@@ -673,6 +688,7 @@ class ContentFixFilter : public QPDFObjectHandle::TokenFilter {
           dict.replaceKey("/F", arr);
         }
       }
+      if (tInlineLength) dict.replaceKey("/L", QPDFObjectHandle::newInteger(static_cast<long long>(newData.size())));
       std::string out = "BI";
       for (const std::string& k : dict.getKeys()) {
         out += " " + k + " " + dict.getKey(k).unparse();
@@ -956,7 +972,7 @@ int pruneOversizedResources(QPDF& pdf) {
 
 bool streamDecodable(QPDFObjectHandle s) {
   try {
-    s.getStreamData(qpdf_dl_generalized);
+    s.getStreamData(qpdf_dl_specialized);
     return true;
   } catch (...) {
     return false;
@@ -1225,7 +1241,11 @@ class ColorOperandCheck : public QPDFObjectHandle::ParserCallbacks {
       bool n2 = op.size() == 3;
       if (sd.n >= 0) {
         if (sd.pattern) {
-          if (!n2 || !named || numbers() != sd.n) ++bad;
+          QPDFObjectHandle pats = named && res.isDictionary() ? res.getKey("/Pattern") : QPDFObjectHandle::newNull();
+          QPDFObjectHandle pat = pats.isDictionary() ? pats.getKey(ops.back().getName()) : QPDFObjectHandle::newNull();
+          bool plain = numbers() == 0 && !(pat.isStream() && pat.getDict().getKey("/PaintType").isInteger() &&
+                                           pat.getDict().getKey("/PaintType").getIntValue() == 2);
+          if (!n2 || !named || (numbers() != sd.n && !plain)) ++bad;
         } else if (named || numbers() != sd.n || ops.size() != static_cast<size_t>(sd.n)) {
           ++bad;
         }
@@ -1369,8 +1389,50 @@ void fixIccChannelCounts(Ctx& ctx) {
   }
 }
 
+void replaceEmptyBoxes(Ctx& ctx, QPDFPageObjectHelper& ph) {
+  QPDFObjectHandle page = ph.getObjectHandle();
+  auto read = [](QPDFObjectHandle b, double (&v)[4]) {
+    if (!b.isArray() || b.getArrayNItems() != 4) return false;
+    for (int i = 0; i < 4; ++i) {
+      if (!b.getArrayItem(i).isNumber()) return false;
+      v[i] = b.getArrayItem(i).getNumericValue();
+    }
+    if (v[0] > v[2]) std::swap(v[0], v[2]);
+    if (v[1] > v[3]) std::swap(v[1], v[3]);
+    return true;
+  };
+  double m[4], v[4];
+  int fixed = 0;
+  for (const char* k : {"/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox"}) {
+    QPDFObjectHandle box = page.getKey(k);
+    if (!read(box, v)) continue;
+    bool apart = false;
+    for (int i = 0; i < 4; ++i) apart = apart || box.getArrayItem(i).isIndirect();
+    if (!apart) continue;
+    QPDFObjectHandle plain = QPDFObjectHandle::newArray();
+    for (int i = 0; i < 4; ++i) plain.appendItem(QPDFObjectHandle::parse(box.getArrayItem(i).unparseResolved()));
+    page.replaceKey(k, plain);
+  }
+  if (!read(ph.getAttribute("/MediaBox", false), m) || m[2] <= m[0] || m[3] <= m[1]) {
+    QPDFObjectHandle letter = QPDFObjectHandle::parse("[0 0 612 792]");
+    page.replaceKey("/MediaBox", letter);
+    read(letter, m);
+    ++fixed;
+  }
+  for (const char* k : {"/CropBox", "/BleedBox", "/TrimBox", "/ArtBox"}) {
+    bool crop = std::string(k) == "/CropBox";
+    if (!read(crop ? ph.getAttribute(k, false) : page.getKey(k), v)) continue;
+    if (std::min(v[2], m[2]) > std::max(v[0], m[0]) && std::min(v[3], m[3]) > std::max(v[1], m[1])) continue;
+    if (crop) page.replaceKey(k, page.getKey("/MediaBox").isArray() ? page.getKey("/MediaBox").shallowCopy() : ph.getAttribute("/MediaBox", false).shallowCopy());
+    else page.removeKey(k);
+    ++fixed;
+  }
+  if (fixed) ctx.issue("PAGE_BOX_REPLACED", "replaced " + std::to_string(fixed) + " page box(es) that enclose nothing", true);
+}
+
 void passLimits(Ctx& ctx) {
   tWholeLargeReals = ctx.isX() || ctx.isE();
+  tInlineLength = !ctx.opt.verifyOnly && (ctx.pdf20Print() || (ctx.isA() && ctx.part >= 4));
   checkColorOperands(ctx);
   bool pdf14 = ctx.pdf14Target();
   bool limits23 = wantLimits23(ctx);
@@ -1503,6 +1565,14 @@ void passLimits(Ctx& ctx) {
     const bool fullNames = ctx.isA() && ctx.part >= 2;
     const std::set<std::string>& kStdFilters = ctx.isX() ? kPrintFilters : fullNames ? kFullFilters : kAllFilters;
     int nsf = 0, recoded = 0;
+    std::map<QPDFObjGen, std::string> maskOf;
+    for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
+      if (!obj.isStream()) continue;
+      for (const char* k : {"/SMask", "/Mask"}) {
+        QPDFObjectHandle m = obj.getDict().getKey(k);
+        if (m.isStream()) maskOf[m.getObjGen()] = k;
+      }
+    }
     for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
       if (!obj.isStream()) continue;
       QPDFObjectHandle sd = obj.getDict();
@@ -1533,7 +1603,7 @@ void passLimits(Ctx& ctx) {
       }
       if (bad) {
         try {
-          auto plain = obj.getStreamData(qpdf_dl_generalized);
+          auto plain = obj.getStreamData(qpdf_dl_specialized);
           obj.replaceStreamData(std::string(reinterpret_cast<const char*>(plain->getBuffer()), plain->getSize()),
                                 QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
           ++recoded;
@@ -1544,6 +1614,17 @@ void passLimits(Ctx& ctx) {
                               QPDFObjectHandle::newNull());
         sd.removeKey("/Filter");
         sd.removeKey("/DecodeParms");
+        if (nameIs(sd.getKey("/Subtype"), "/Image")) {
+          auto role = maskOf.find(obj.getObjGen());
+          bool soft = role != maskOf.end() && role->second == "/SMask", hard = role != maskOf.end() && !soft;
+          for (const char* k : {"/ColorSpace", "/Decode", "/ImageMask", "/SMask", "/Mask", "/Matte", "/SMaskInData", "/Alternates", "/Intent"}) sd.removeKey(k);
+          sd.replaceKey("/Width", QPDFObjectHandle::newInteger(1));
+          sd.replaceKey("/Height", QPDFObjectHandle::newInteger(1));
+          sd.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(soft ? 8 : 1));
+          if (soft) sd.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceGray"));
+          else sd.replaceKey("/ImageMask", QPDFObjectHandle::newBool(true));
+          obj.replaceStreamData(std::string(1, hard ? '\0' : '\xff'), QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+        }
         ++nsf;
       }
     }
@@ -1567,6 +1648,7 @@ void passLimits(Ctx& ctx) {
   for (auto& ph : dh.getAllPages()) {
     PageScope kuraScope1(ctx, ++kuraPage1);
     QPDFObjectHandle page = ph.getObjectHandle();
+    if (ctx.isA() && !ctx.opt.verifyOnly) replaceEmptyBoxes(ctx, ph);
     if (ctx.isA()) {
       for (const char* bk : {"/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox"}) {
         QPDFObjectHandle box = bk == std::string("/MediaBox") || bk == std::string("/CropBox")
@@ -1847,7 +1929,7 @@ long long xrefStreamInUse(QPDFObjectHandle xs) {
   if (!row) return 0;
   std::string data;
   try {
-    auto buf = xs.getStreamData(qpdf_dl_generalized);
+    auto buf = xs.getStreamData(qpdf_dl_specialized);
     data.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
   } catch (...) {
     return 0;
@@ -2020,6 +2102,30 @@ int printSpaceComponents(QPDFObjectHandle cs, int depth, bool& bad) {
   return 0;
 }
 
+long long missingImageBytes(QPDFObjectHandle image, int comps, std::string* data) {
+  QPDFObjectHandle d = image.getDict();
+  std::vector<QPDFObjectHandle> filters;
+  QPDFObjectHandle filt = d.getKey("/Filter");
+  if (filt.isName()) filters.push_back(filt);
+  for (int i = 0; filt.isArray() && i < filt.getArrayNItems(); ++i) filters.push_back(filt.getArrayItem(i));
+  for (QPDFObjectHandle f : filters) {
+    static const std::set<std::string> generic = {"/FlateDecode", "/Fl", "/LZWDecode", "/LZW", "/ASCIIHexDecode",
+                                                  "/AHx", "/ASCII85Decode", "/A85", "/RunLengthDecode", "/RL"};
+    if (!generic.count(nameOf(f))) return 0;
+  }
+  QPDFObjectHandle w = d.getKey("/Width"), h = d.getKey("/Height"), bpc = d.getKey("/BitsPerComponent");
+  bool mask = d.getKey("/ImageMask").isBool() && d.getKey("/ImageMask").getBoolValue();
+  long long bits = mask ? 1 : bpc.isInteger() ? bpc.getIntValue() : 0;
+  if (comps <= 0 || bits <= 0 || !w.isInteger() || !h.isInteger() || w.getIntValue() <= 0 || h.getIntValue() <= 0 ||
+      w.getIntValue() * h.getIntValue() > kMaxImagePixels)
+    return 0;
+  long long need = (w.getIntValue() * comps * bits + 7) / 8 * h.getIntValue();
+  auto buf = image.getStreamData(qpdf_dl_specialized);
+  long long have = static_cast<long long>(buf->getSize());
+  if (data && have < need) data->assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+  return std::max(0LL, need - have);
+}
+
 std::vector<std::string> printStructureProblems(Ctx& ctx) {
   std::vector<std::string> out;
   int badSpaces = 0, badImages = 0, badAlternates = 0, badXObjects = 0, badForms = 0, badNames = 0,
@@ -2075,23 +2181,14 @@ std::vector<std::string> printStructureProblems(Ctx& ctx) {
         bad = bad || csBad;
       }
       if (mask) comps = 1;
-      bool plain = true;
-      for (const std::string& f : filters) {
-        static const std::set<std::string> generic = {"/FlateDecode", "/Fl", "/LZWDecode", "/LZW", "/ASCIIHexDecode",
-                                                      "/AHx", "/ASCII85Decode", "/A85", "/RunLengthDecode", "/RL"};
-        if (!generic.count(f)) plain = false;
-      }
-      QPDFObjectHandle w = d.getKey("/Width"), h = d.getKey("/Height"), bpc = d.getKey("/BitsPerComponent");
-      long long bits = mask ? 1 : bpc.isInteger() ? bpc.getIntValue() : 0;
-      if (!bad && plain && comps > 0 && bits > 0 && w.isInteger() && h.isInteger() && w.getIntValue() > 0 &&
-          h.getIntValue() > 0 && w.getIntValue() * h.getIntValue() <= kMaxImagePixels) {
-        long long need = (w.getIntValue() * comps * bits + 7) / 8 * h.getIntValue();
+      if (!bad) {
         try {
-          if (static_cast<long long>(o.getStreamData(qpdf_dl_generalized)->getSize()) < need) bad = true;
+          bad = missingImageBytes(o, comps, nullptr) > 0;
         } catch (...) {
           bad = true;
         }
       }
+      QPDFObjectHandle w = d.getKey("/Width"), h = d.getKey("/Height");
       if (bad) ++badImages;
       QPDFObjectHandle alts = d.getKey("/Alternates");
       for (int i = 0; alts.isArray() && i < alts.getArrayNItems(); ++i) {
@@ -2222,6 +2319,35 @@ std::string xrefProblem(const unsigned char* d, size_t n, int part) {
 }
 }
 
+void completeImageData(Ctx& ctx, QPDFObjectHandle image) {
+  QPDFObjectHandle d = image.getDict();
+  bool mask = d.getKey("/ImageMask").isBool() && d.getKey("/ImageMask").getBoolValue();
+  QPDFObjectHandle cs = d.getKey("/ColorSpace");
+  if (mask && !cs.isNull()) {
+    d.removeKey("/ColorSpace");
+    ctx.issue("IMAGE_COLORSPACE_RETAGGED", "removed the colour space of an image mask, which has none", true);
+  }
+  bool bad = false;
+  int comps = mask ? 1 : cs.isNull() ? 0 : printSpaceComponents(cs, 0, bad);
+  std::string data;
+  long long missing = 0;
+  try {
+    missing = bad ? 0 : missingImageBytes(image, comps, &data);
+  } catch (...) {
+    return;
+  }
+  if (missing <= 0) return;
+  std::string family = cs.isArray() && cs.getArrayNItems() ? nameOf(cs.getArrayItem(0)) : nameOf(cs);
+  bool ink = comps == 4 || family == "/Separation" || family == "/DeviceN" || family == "/Indexed" || family == "/I";
+  QPDFObjectHandle dec = d.getKey("/Decode");
+  bool flipped = family != "/Indexed" && family != "/I" && dec.isArray() && dec.getArrayNItems() >= 2 &&
+                 dec.getArrayItem(0).isNumber() && dec.getArrayItem(1).isNumber() &&
+                 dec.getArrayItem(0).getNumericValue() > dec.getArrayItem(1).getNumericValue();
+  data.append(static_cast<size_t>(missing), ink == flipped ? '\xff' : '\0');
+  image.replaceStreamData(data, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+  ctx.issue("IMAGE_DATA_COMPLETED", "filled up the data of an image that held fewer pixels than its size asks for; the added part is blank", true);
+}
+
 void verifyContentStreams(Ctx& ctx) {
   tWholeLargeReals = ctx.isX() || ctx.isE();
   bool pdf14 = ctx.pdf14Target();
@@ -2233,6 +2359,7 @@ void verifyContentStreams(Ctx& ctx) {
   tReached = &reached;
   tPart = ctx.isA() ? ctx.part : 0;
   tStrictX = ctx.isX();
+  tInlineLength = ctx.pdf20Print();
   tLaxIntent = ctx.isE();
   Visited streamVisited;
   for (auto& ph : QPDFPageDocumentHelper(ctx.pdf).getAllPages()) {
@@ -2264,6 +2391,7 @@ void verifyContentStreams(Ctx& ctx) {
   tReached = nullptr;
   tPart = 0;
   tStrictX = false;
+  tInlineLength = false;
   tLaxIntent = false;
   if (contentViolations) {
     ctx.issue("CONTENT_NONCONFORMING",
@@ -2271,6 +2399,59 @@ void verifyContentStreams(Ctx& ctx) {
                   " content stream token(s) break content syntax rules or implementation limits",
               true);
   }
+}
+
+std::string unescapedNameProblem(Ctx& ctx, const unsigned char* d, size_t n) {
+  std::set<std::string> names;
+  std::vector<std::string> packed;
+  auto note = [&](QPDFObjectHandle v) {
+    if (!v.isName()) return;
+    std::string s = v.getName();
+    if (std::any_of(s.begin() + 1, s.end(), [](unsigned char c) { return c < 33 || c > 126; })) names.insert(s);
+  };
+  std::function<void(QPDFObjectHandle, int)> walk = [&](QPDFObjectHandle o, int depth) {
+    if (depth > 32) return;
+    if (o.isArray()) {
+      int count = o.getArrayNItems();
+      std::string family = count >= 4 ? nameOf(o.getArrayItem(0)) : std::string();
+      if (family == "/Separation") note(o.getArrayItem(1));
+      QPDFObjectHandle inks = family == "/DeviceN" ? o.getArrayItem(1) : QPDFObjectHandle::newNull();
+      for (int i = 0; inks.isArray() && i < inks.getArrayNItems(); ++i) note(inks.getArrayItem(i));
+      for (int i = 0; i < count; ++i) {
+        QPDFObjectHandle v = o.getArrayItem(i);
+        if (!v.isIndirect()) walk(v, depth + 1);
+      }
+    } else if (o.isDictionary() || o.isStream()) {
+      QPDFObjectHandle dict = o.isStream() ? o.getDict() : o;
+      note(dict.getKey("/BaseFont"));
+      note(dict.getKey("/FontName"));
+      for (const std::string& k : dict.getKeys()) {
+        QPDFObjectHandle v = dict.getKey(k);
+        if (!v.isIndirect()) walk(v, depth + 1);
+      }
+    }
+  };
+  std::vector<QPDFObjectHandle> objects = ctx.pdf.getAllObjects();
+  for (QPDFObjectHandle o : objects) walk(o, 0);
+  if (names.empty()) return std::string();
+  packed.emplace_back(reinterpret_cast<const char*>(d), n);
+  for (QPDFObjectHandle o : objects) {
+    if (!o.isStream() || !nameIs(o.getDict().getKey("/Type"), "/ObjStm")) continue;
+    try {
+      auto buf = o.getStreamData(qpdf_dl_specialized);
+      packed.emplace_back(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+    } catch (...) {
+    }
+  }
+  for (const std::string& name : names) {
+    for (const std::string& text : packed) {
+      for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1)) {
+        size_t end = at + name.size();
+        if (end >= text.size() || std::strchr(" \t\r\n\f/[]()<>{}%", text[end])) return "an ink or font name holds a character that is not written as a # code";
+      }
+    }
+  }
+  return std::string();
 }
 
 void checkFileSyntax(Ctx& ctx, const unsigned char* d, size_t n, bool encrypted) {
@@ -2332,6 +2513,7 @@ void checkFileSyntax(Ctx& ctx, const unsigned char* d, size_t n, bool encrypted)
     add("the trailer has no valid /ID file identifier");
   }
   if (archive || ctx.pdf20Print()) add(xrefProblem(d, n, archive ? ctx.part : 4));
+  if (ctx.isX() && !ctx.pdf14Target()) add(unescapedNameProblem(ctx, d, n));
   if (ctx.isX()) {
     for (const std::string& p : printStructureProblems(ctx)) add(p);
   }
@@ -2455,7 +2637,7 @@ void checkFileSyntax(Ctx& ctx, const unsigned char* d, size_t n, bool encrypted)
     }
     for (int os : objStreams) {
       try {
-        auto buf = ctx.pdf.getObjectByID(os, 0).getStreamData(qpdf_dl_generalized);
+        auto buf = ctx.pdf.getObjectByID(os, 0).getStreamData(qpdf_dl_specialized);
         if (hexStringsBad(buf->getBuffer(), 0, buf->getSize())) ++badHex;
       } catch (...) {
       }

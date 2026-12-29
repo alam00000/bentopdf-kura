@@ -5,6 +5,7 @@
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjGen.hh>
 #include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/QPDFPageObjectHelper.hh>
 #include <memory>
 #include <map>
 #include <set>
@@ -24,6 +25,8 @@ struct Ctx {
   Family fam;
   std::set<QPDFObjGen> identityCmaps{};
   std::set<QPDFObjGen> keepWholeForms{};
+  std::map<QPDFObjGen, QPDFObjectHandle> blankType3{};
+  std::map<std::string, QPDFObjectHandle> fittedPrograms{};
   bool flattenOverprint = false;
   std::set<QPDFObjGen> redrawnPages{};
   std::set<QPDFObjGen> iccChecked{};
@@ -40,6 +43,10 @@ struct Ctx {
   const unsigned char* src = nullptr;
   size_t srcSize = 0;
   std::string currentFix{};
+  std::vector<QPDFPageObjectHelper>* fixPages = nullptr;
+  const std::vector<int>* fixPageNumbers = nullptr;
+  std::string outVersion{};
+  int objectStreams = -1;
 
   bool isA() const { return fam == Family::PDFA; }
   bool isX() const { return fam == Family::PDFX || fam == Family::PDFVT; }

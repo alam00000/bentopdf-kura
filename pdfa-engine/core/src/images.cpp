@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "limits.hh"
+#include "passes.hh"
 #include "util.hh"
 
 namespace pdfa {
@@ -144,7 +145,7 @@ bool specialDecodeBytes(QPDFObjectHandle image, const std::vector<std::string>& 
       try {
         QPDFObjectHandle tmp = QPDFObjectHandle::newStream(&image.getQPDF(), raw);
         tmp.getDict().replaceKey("/Filter", QPDFObjectHandle::newName(filters[i]));
-        auto b = tmp.getStreamData(qpdf_dl_generalized);
+        auto b = tmp.getStreamData(qpdf_dl_specialized);
         raw.assign(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
       } catch (...) {
         err = "ascii prefix failed";
@@ -156,6 +157,42 @@ bool specialDecodeBytes(QPDFObjectHandle image, const std::vector<std::string>& 
     }
   }
   out = std::move(raw);
+  return true;
+}
+}
+
+namespace {
+bool throughPalette(QPDFObjectHandle indexedBase, QPDFObjectHandle lookup, const std::string& indices, RawImage& out) {
+  int baseComps = componentsForSpace(indexedBase, nullptr, nullptr, nullptr, 1);
+  if (baseComps <= 0) {
+    out.error = "unsupported indexed base space";
+    return false;
+  }
+  std::string table;
+  if (lookup.isString()) {
+    table = lookup.getStringValue();
+  } else if (lookup.isStream()) {
+    try {
+      auto buf = lookup.getStreamData(qpdf_dl_all);
+      table.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+    } catch (...) {
+      out.error = "indexed lookup not decodable";
+      return false;
+    }
+  } else {
+    out.error = "missing indexed lookup";
+    return false;
+  }
+  std::string expanded;
+  expanded.reserve(indices.size() * baseComps);
+  for (unsigned char idx : indices) {
+    size_t off = static_cast<size_t>(idx) * baseComps;
+    for (int c = 0; c < baseComps; ++c) {
+      expanded += off + c < table.size() ? table[off + c] : '\0';
+    }
+  }
+  out.samples = std::move(expanded);
+  out.comps = baseComps;
   return true;
 }
 }
@@ -173,7 +210,11 @@ RawImage decodeImage(QPDFObjectHandle image) {
         return out;
       }
       std::string alpha;
-      return decodeJpxData(bytes, alpha);
+      QPDFObjectHandle cs = d.getKey("/ColorSpace");
+      bool indexed = cs.isArray() && cs.getArrayNItems() == 4 && (nameIs(cs.getArrayItem(0), "/Indexed") || nameIs(cs.getArrayItem(0), "/I"));
+      RawImage img = decodeJpxData(bytes, alpha, indexed);
+      if (indexed && img.ok) img.ok = img.comps == 1 && throughPalette(cs.getArrayItem(1), cs.getArrayItem(3), std::string(img.samples), img);
+      return img;
     }
     if (terminal == "/DCTDecode" || terminal == "/DCT") {
       std::string bytes, err;
@@ -181,13 +222,7 @@ RawImage decodeImage(QPDFObjectHandle image) {
         out.error = err;
         return out;
       }
-      bool inverted = false;
-      RawImage img = decodeDctData(bytes, inverted);
-      if (img.ok && inverted) {
-        for (size_t i = 0; i < img.samples.size(); ++i) {
-          img.samples[i] = static_cast<char>(255 - static_cast<unsigned char>(img.samples[i]));
-        }
-      }
+      RawImage img = decodeDctData(bytes);
       if (img.ok) applyDecode(img.samples, d.getKey("/Decode"), img.comps);
       return img;
     }
@@ -238,36 +273,9 @@ RawImage decodeImage(QPDFObjectHandle image) {
       return out;
     }
     std::string indices = expandBits(raw, width, height, 1, bpc);
-    int baseComps = componentsForSpace(indexedBase, nullptr, nullptr, nullptr, 1);
-    if (baseComps <= 0) {
-      out.error = "unsupported indexed base space";
-      return out;
-    }
-    std::string table;
-    if (lookup.isString()) {
-      table = lookup.getStringValue();
-    } else if (lookup.isStream()) {
-      try {
-        auto buf = lookup.getStreamData(qpdf_dl_all);
-        table.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
-      } catch (...) {
-        out.error = "indexed lookup not decodable";
-        return out;
-      }
-    } else {
-      out.error = "missing indexed lookup";
-      return out;
-    }
-    std::string expanded;
-    expanded.reserve(indices.size() * baseComps);
-    for (unsigned char idx : indices) {
-      size_t off = static_cast<size_t>(idx) * baseComps;
-      for (int c = 0; c < baseComps; ++c) {
-        expanded += off + c < table.size() ? table[off + c] : '\0';
-      }
-    }
-    out.samples = std::move(expanded);
-    out.comps = baseComps;
+    int step = bpc < 8 ? 255 / ((1 << bpc) - 1) : 1;
+    if (step > 1) for (char& c : indices) c = static_cast<char>(static_cast<unsigned char>(c) / step);
+    if (!throughPalette(indexedBase, lookup, indices, out)) return out;
   } else {
     size_t expected = ((static_cast<size_t>(width) * comps * bpc + 7) / 8) * height;
     if (raw.size() < expected) {
@@ -350,6 +358,20 @@ bool transcodeJpxImage(Ctx& ctx, QPDFObjectHandle image, bool mustSucceed) {
   return true;
 }
 
+bool jpxDeviceCmyk(QPDFObjectHandle image) {
+  if (!nameIs(image.getDict().getKey("/Filter"), "/JPXDecode")) return false;
+  std::string data;
+  try {
+    auto buf = image.getRawStreamData();
+    data.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+  } catch (...) {
+    return false;
+  }
+  size_t i = data.find("colr");
+  return i != std::string::npos && i + 11 <= data.size() && data[i + 4] == 1 &&
+         data.compare(i + 7, 4, std::string("\0\0\0\x0c", 4)) == 0;
+}
+
 bool jpxPrintDepthOk(const std::string& data) {
   size_t i = data.find("ihdr");
   if (i == std::string::npos || i + 15 > data.size()) return false;
@@ -365,6 +387,7 @@ bool jpxPrintDepthOk(const std::string& data) {
 
 void retagDctColorSpace(Ctx& ctx, QPDFObjectHandle image) {
   QPDFObjectHandle d = image.getDict();
+  if (ctx.isX() && !ctx.opt.verifyOnly) completeImageData(ctx, image);
   if (d.getKey("/ImageMask").isBool() && d.getKey("/ImageMask").getBoolValue()) return;
   std::vector<std::string> f = filterList(d);
   if (f.size() != 1 || (f[0] != "/DCTDecode" && f[0] != "/DCT")) return;
@@ -402,12 +425,12 @@ void retagDctColorSpace(Ctx& ctx, QPDFObjectHandle image) {
       (!d.getKey("/Width").isInteger() || d.getKey("/Width").getIntValue() != jw ||
        !d.getKey("/Height").isInteger() || d.getKey("/Height").getIntValue() != jh);
   if (sizeWrong || ctx.isX() || ctx.isE()) {
-    bool inverted = false;
-    RawImage img = decodeDctData(raw, inverted);
+    RawImage img = decodeDctData(raw);
+    if (!img.ok && ctx.isX()) {
+      ctx.issueMerged("JPEG_DATA_UNREADABLE", "the data of a JPEG image cannot be decoded", ctx.opt.verifyOnly);
+      return;
+    }
     if (img.ok && img.damaged) {
-      if (inverted) {
-        for (char& c : img.samples) c = static_cast<char>(255 - static_cast<unsigned char>(c));
-      }
       std::string jpeg = img.comps == 4 ? encodeCmykJpeg(img.samples, img.width, img.height, 95)
                                         : encodeJpeg(img.samples, img.width, img.height, img.comps, 95);
       if (!jpeg.empty()) {
@@ -480,7 +503,7 @@ bool repackImageBits(QPDFObjectHandle image, int target) {
   }
   std::string raw;
   try {
-    auto buf = image.getStreamData(qpdf_dl_generalized);
+    auto buf = image.getStreamData(qpdf_dl_specialized);
     raw.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
   } catch (...) {
     return false;
@@ -687,328 +710,10 @@ bool flattenImageSMask(Ctx& ctx, QPDFObjectHandle image) {
   return true;
 }
 
-namespace {
-struct PlacementScanner : public QPDFObjectHandle::ParserCallbacks {
-  struct Mat { double a = 1, b = 0, c = 0, d = 1, e = 0, f = 0; };
-
-  void handleObject(QPDFObjectHandle obj, size_t, size_t) override {
-    if (obj.isOperator()) {
-      std::string op = obj.getOperatorValue();
-      if (op == "q") {
-        stack.push_back(cur);
-      } else if (op == "Q") {
-        if (!stack.empty()) {
-          cur = stack.back();
-          stack.pop_back();
-        }
-      } else if (op == "cm" && nums.size() >= 6) {
-        size_t n = nums.size();
-        Mat m;
-        m.a = nums[n - 6]; m.b = nums[n - 5]; m.c = nums[n - 4];
-        m.d = nums[n - 3]; m.e = nums[n - 2]; m.f = nums[n - 1];
-        cur = multiply(m, cur);
-      } else if (op == "Do" && !lastName.empty()) {
-        draws.push_back({lastName, cur});
-      }
-      nums.clear();
-      lastName.clear();
-      return;
-    }
-    if (obj.isName()) {
-      lastName = obj.getName();
-      return;
-    }
-    if (obj.isNumber()) nums.push_back(obj.getNumericValue());
-  }
-
-  void handleEOF() override {}
-
-  static Mat multiply(const Mat& m, const Mat& n) {
-    Mat r;
-    r.a = m.a * n.a + m.b * n.c;
-    r.b = m.a * n.b + m.b * n.d;
-    r.c = m.c * n.a + m.d * n.c;
-    r.d = m.c * n.b + m.d * n.d;
-    r.e = m.e * n.a + m.f * n.c + n.e;
-    r.f = m.e * n.b + m.f * n.d + n.f;
-    return r;
-  }
-
-  std::vector<std::pair<std::string, Mat>> draws;
-
- private:
- public:
-  Mat cur;
-
- private:
-  std::vector<Mat> stack;
-  std::vector<double> nums;
-  std::string lastName;
-};
-
-bool boxDownsample(const RawImage& in, int outW, int outH, std::string& out) {
-  if (outW <= 0 || outH <= 0 || in.comps <= 0) return false;
-  if (in.samples.size() < static_cast<size_t>(in.width) * in.height * in.comps) return false;
-  out.assign(static_cast<size_t>(outW) * outH * in.comps, '\0');
-  const unsigned char* src = reinterpret_cast<const unsigned char*>(in.samples.data());
-  for (int y = 0; y < outH; ++y) {
-    int y0 = static_cast<int>(static_cast<long long>(y) * in.height / outH);
-    int y1 = static_cast<int>(static_cast<long long>(y + 1) * in.height / outH);
-    if (y1 <= y0) y1 = y0 + 1;
-    if (y1 > in.height) y1 = in.height;
-    for (int x = 0; x < outW; ++x) {
-      int x0 = static_cast<int>(static_cast<long long>(x) * in.width / outW);
-      int x1 = static_cast<int>(static_cast<long long>(x + 1) * in.width / outW);
-      if (x1 <= x0) x1 = x0 + 1;
-      if (x1 > in.width) x1 = in.width;
-      for (int c = 0; c < in.comps; ++c) {
-        unsigned long long sum = 0;
-        unsigned long long n = 0;
-        for (int yy = y0; yy < y1; ++yy) {
-          const unsigned char* row = src + (static_cast<size_t>(yy) * in.width) * in.comps;
-          for (int xx = x0; xx < x1; ++xx) {
-            sum += row[static_cast<size_t>(xx) * in.comps + c];
-            ++n;
-          }
-        }
-        out[(static_cast<size_t>(y) * outW + x) * in.comps + c] =
-            static_cast<char>(n ? static_cast<unsigned char>(sum / n) : 0);
-      }
-    }
-  }
-  return true;
-}
-}
-
-struct ImageUse {
-  QPDFObjectHandle image;
-  double wpt = 0;
-  double hpt = 0;
-};
-
-void collectImageUses(QPDFObjectHandle stream, QPDFObjectHandle res,
-                      PlacementScanner::Mat ctm, int depth, Visited& seen,
-                      std::map<std::string, ImageUse>& uses) {
-  if (depth > kMaxContentNest || !res.isDictionary()) return;
-  PlacementScanner scan;
-  scan.cur = ctm;
-  try {
-    QPDFObjectHandle::parseContentStream(stream, &scan);
-  } catch (...) {
-    return;
-  }
-  QPDFObjectHandle xod = res.getKey("/XObject");
-  if (!xod.isDictionary()) return;
-
-  for (const auto& d : scan.draws) {
-    QPDFObjectHandle xo = xod.getKey(d.first);
-    if (!xo.isStream()) continue;
-    QPDFObjectHandle dict = xo.getDict();
-    std::string sub = nameOf(dict.getKey("/Subtype"));
-    if (sub == "/Image") {
-      if (dict.getKey("/ImageMask").isBool() && dict.getKey("/ImageMask").getBoolValue()) continue;
-      if (!xo.isIndirect()) continue;
-      std::string key = std::to_string(xo.getObjGen().getObj()) + "_" +
-                        std::to_string(xo.getObjGen().getGen());
-      double wpt = std::sqrt(d.second.a * d.second.a + d.second.b * d.second.b);
-      double hpt = std::sqrt(d.second.c * d.second.c + d.second.d * d.second.d);
-      if (!std::isfinite(wpt) || !std::isfinite(hpt)) continue;
-      ImageUse& u = uses[key];
-      u.image = xo;
-      if (wpt > u.wpt) u.wpt = wpt;
-      if (hpt > u.hpt) u.hpt = hpt;
-    } else if (sub == "/Form") {
-      if (!seen.enter(xo)) continue;
-      PlacementScanner::Mat inner = d.second;
-      QPDFObjectHandle mtx = dict.getKey("/Matrix");
-      if (mtx.isArray() && mtx.getArrayNItems() == 6) {
-        PlacementScanner::Mat m;
-        m.a = numOf(mtx.getArrayItem(0), 1); m.b = numOf(mtx.getArrayItem(1), 0);
-        m.c = numOf(mtx.getArrayItem(2), 0); m.d = numOf(mtx.getArrayItem(3), 1);
-        m.e = numOf(mtx.getArrayItem(4), 0); m.f = numOf(mtx.getArrayItem(5), 0);
-        inner = PlacementScanner::multiply(m, inner);
-      }
-      QPDFObjectHandle sres = dict.getKey("/Resources");
-      collectImageUses(xo, sres.isDictionary() ? sres : res, inner, depth + 1, seen, uses);
-    }
-  }
-}
-
-void passImageResolution(Ctx& ctx) {
-  if (ctx.opt.imageMaxPpi <= 0 && ctx.opt.imageUpsampleBelowPpi <= 0) return;
-  QPDFPageDocumentHelper dh(ctx.pdf);
-  std::vector<QPDFPageObjectHelper> pages = dh.getAllPages();
-  std::map<std::string, ImageUse> uses;
-
-  int kuraPageNo = 0;
-  for (auto& ph : pages) {
-    PageScope kuraScope(ctx, ++kuraPageNo);
-    QPDFObjectHandle res = ph.getAttribute("/Resources", true);
-    if (!res.isDictionary()) continue;
-    Visited seen;
-    collectImageUses(ph.getObjectHandle().getKey("/Contents"), res,
-                     PlacementScanner::Mat(), 0, seen, uses);
-  }
-
-  int shrunk = 0, upsampled = 0;
-  [[maybe_unused]] long long saved = 0;
-  for (auto& kv : uses) {
-    ImageUse& u = kv.second;
-    if (!std::isfinite(u.wpt) || !std::isfinite(u.hpt)) continue;
-    if (u.wpt <= 0.01 || u.hpt <= 0.01) continue;
-    QPDFObjectHandle img = u.image;
-    QPDFObjectHandle d = img.getDict();
-    int pw = d.getKey("/Width").isInteger() ? static_cast<int>(d.getKey("/Width").getIntValue()) : 0;
-    int phh = d.getKey("/Height").isInteger() ? static_cast<int>(d.getKey("/Height").getIntValue()) : 0;
-    if (pw <= 0 || phh <= 0) continue;
-
-    double ppiX = pw * 72.0 / u.wpt;
-    double ppiY = phh * 72.0 / u.hpt;
-    double ppi = ppiX > ppiY ? ppiX : ppiY;
-    if (ctx.opt.imageUpsampleBelowPpi > 0 && ppi < ctx.opt.imageUpsampleBelowPpi) {
-      double target = ctx.opt.imageUpsampleToPpi > ppi ? ctx.opt.imageUpsampleToPpi : ctx.opt.imageUpsampleBelowPpi;
-      double up = target / ppi;
-      int nw = static_cast<int>(pw * up + 0.5), nh = static_cast<int>(phh * up + 0.5);
-      if (nw <= pw || nh <= phh || static_cast<long long>(nw) * nh > 60000000LL) continue;
-      RawImage src = decodeImage(img);
-      if (!src.ok || src.width != pw || src.height != phh) continue;
-      if (src.comps != 1 && src.comps != 3 && src.comps != 4) continue;
-      std::string big(static_cast<size_t>(nw) * nh * src.comps, '\0');
-      const unsigned char* sp = reinterpret_cast<const unsigned char*>(src.samples.data());
-      for (int y = 0; y < nh; ++y) {
-        double fy = std::max(0.0, (y + 0.5) * phh / nh - 0.5);
-        int y0 = std::min(static_cast<int>(fy), phh - 1), y1 = std::min(y0 + 1, phh - 1);
-        double wy = fy - y0;
-        for (int x = 0; x < nw; ++x) {
-          double fx = std::max(0.0, (x + 0.5) * pw / nw - 0.5);
-          int x0 = std::min(static_cast<int>(fx), pw - 1), x1 = std::min(x0 + 1, pw - 1);
-          double wx = fx - x0;
-          for (int c = 0; c < src.comps; ++c) {
-            auto at = [&](int xx, int yy) { return sp[(static_cast<size_t>(yy) * pw + xx) * src.comps + c]; };
-            double v = (1 - wy) * ((1 - wx) * at(x0, y0) + wx * at(x1, y0)) + wy * ((1 - wx) * at(x0, y1) + wx * at(x1, y1));
-            big[(static_cast<size_t>(y) * nw + x) * src.comps + c] = static_cast<char>(std::lround(v));
-          }
-        }
-      }
-      std::string lf = nameOf(d.getKey("/Filter"));
-      bool lossy = lf == "/DCTDecode" || lf == "/JPXDecode";
-      std::string packed = lossy && src.comps != 4 ? encodeJpeg(big, nw, nh, src.comps, 90) : std::string();
-      std::string filter = "/DCTDecode";
-      if (packed.empty()) {
-        packed = flateCompress(big);
-        filter = "/FlateDecode";
-      }
-      if (packed.empty()) continue;
-      QPDFObjectHandle cs = d.getKey("/ColorSpace");
-      bool indexed = cs.isArray() && cs.getArrayNItems() > 0 && (nameIs(cs.getArrayItem(0), "/Indexed") || nameIs(cs.getArrayItem(0), "/I"));
-      img.replaceStreamData(packed, QPDFObjectHandle::newName(filter), QPDFObjectHandle::newNull());
-      d.replaceKey("/Width", QPDFObjectHandle::newInteger(nw));
-      d.replaceKey("/Height", QPDFObjectHandle::newInteger(nh));
-      d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
-      d.removeKey("/Decode");
-      d.removeKey("/DecodeParms");
-      d.removeKey("/SMaskInData");
-      if (indexed || cs.isNull()) {
-        d.replaceKey("/ColorSpace", QPDFObjectHandle::newName(src.comps == 1 ? "/DeviceGray" : src.comps == 3 ? "/DeviceRGB" : "/DeviceCMYK"));
-      }
-      ++upsampled;
-      continue;
-    }
-    double above = ctx.opt.imageDownsampleAbovePpi > 0 ? ctx.opt.imageDownsampleAbovePpi : ctx.opt.imageMaxPpi * 1.05;
-    if (ctx.opt.imageMaxPpi <= 0 || ppi <= above) continue;
-    const std::string& kind = ctx.opt.imageDownsampleKind;
-    int bpcIn = d.getKey("/BitsPerComponent").isInteger() ? static_cast<int>(d.getKey("/BitsPerComponent").getIntValue()) : 8;
-    bool bitmap = bpcIn == 1 || (d.getKey("/ImageMask").isBool() && d.getKey("/ImageMask").getBoolValue());
-    if (!kind.empty() && bitmap != (kind == "bitmap")) continue;
-
-    double scale = ctx.opt.imageMaxPpi / ppi;
-    int nw = static_cast<int>(pw * scale + 0.5);
-    int nh = static_cast<int>(phh * scale + 0.5);
-    if (nw < 8 || nh < 8) continue;
-    if (nw >= pw && nh >= phh) continue;
-
-    RawImage src = decodeImage(img);
-    if (!src.ok || src.width != pw || src.height != phh) continue;
-    if (src.comps != 1 && src.comps != 3 && src.comps != 4) continue;
-    if ((kind == "colour" && src.comps == 1) || ((kind == "grey" || kind == "bitmap") && src.comps != 1)) continue;
-
-    std::string small;
-    if (!boxDownsample(src, nw, nh, small)) continue;
-    if (kind == "bitmap") {
-      std::string bits(static_cast<size_t>((nw + 7) / 8) * nh, '\0');
-      for (int y = 0; y < nh; ++y) {
-        for (int x = 0; x < nw; ++x) {
-          if (static_cast<unsigned char>(small[static_cast<size_t>(y) * nw + x]) >= 128) {
-            bits[static_cast<size_t>(y) * ((nw + 7) / 8) + x / 8] |= static_cast<char>(0x80 >> (x % 8));
-          }
-        }
-      }
-      std::string packed = flateCompress(bits);
-      if (packed.empty()) continue;
-      img.replaceStreamData(packed, QPDFObjectHandle::newName("/FlateDecode"), QPDFObjectHandle::newNull());
-      d.replaceKey("/Width", QPDFObjectHandle::newInteger(nw));
-      d.replaceKey("/Height", QPDFObjectHandle::newInteger(nh));
-      d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(1));
-      d.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceGray"));
-      d.removeKey("/Decode");
-      d.removeKey("/DecodeParms");
-      ++shrunk;
-      continue;
-    }
-
-    size_t before = 0;
-    try {
-      before = img.getRawStreamData()->getSize();
-    } catch (...) {
-      before = 0;
-    }
-
-    std::string packed = flateCompress(small);
-    std::string filter = "/FlateDecode";
-    if (src.comps == 1 || src.comps == 3) {
-      std::string jpg = encodeJpeg(small, nw, nh, src.comps, 85);
-      if (!jpg.empty() && (packed.empty() || jpg.size() < packed.size())) {
-        packed = jpg;
-        filter = "/DCTDecode";
-      }
-    }
-    if (packed.empty() || (before && packed.size() >= before)) continue;
-
-    img.replaceStreamData(packed, QPDFObjectHandle::newName(filter),
-                          QPDFObjectHandle::newNull());
-    d.replaceKey("/Width", QPDFObjectHandle::newInteger(nw));
-    d.replaceKey("/Height", QPDFObjectHandle::newInteger(nh));
-    d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
-    d.removeKey("/Decode");
-    d.removeKey("/DecodeParms");
-    d.removeKey("/Interpolate");
-    if (src.comps == 1) d.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceGray"));
-    else if (src.comps == 3) d.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceRGB"));
-    else d.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceCMYK"));
-    if (before > packed.size()) saved += static_cast<long long>(before - packed.size());
-    ++shrunk;
-  }
-
-  if (upsampled) {
-    ctx.issue("IMAGE_UPSAMPLED",
-              "upsampled " + std::to_string(upsampled) + " image(s) to at least " +
-                  std::to_string(static_cast<int>(ctx.opt.imageUpsampleToPpi > 0 ? ctx.opt.imageUpsampleToPpi : ctx.opt.imageUpsampleBelowPpi)) +
-                  " ppi at their placed size",
-              true);
-  }
-  if (shrunk) {
-    ctx.issue("IMAGE_DOWNSAMPLED",
-              "downsampled " + std::to_string(shrunk) + " image(s) to at most " +
-                  std::to_string(static_cast<int>(ctx.opt.imageMaxPpi)) +
-                  " ppi at their placed size",
-              true);
-  }
-}
-
 void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_t minSize) {
   auto hasInline = [](QPDFObjectHandle s) {
     try {
-      auto b = s.getStreamData(qpdf_dl_generalized);
+      auto b = s.getStreamData(qpdf_dl_specialized);
       std::string d(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
       return d.find("BI") != std::string::npos && d.find("ID") != std::string::npos;
     } catch (...) {
@@ -1018,7 +723,7 @@ void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_
   auto fits = [](QPDFObjectHandle owner, QPDFObjectHandle content) {
     size_t n = 0;
     try {
-      auto b = content.getStreamData(qpdf_dl_generalized);
+      auto b = content.getStreamData(qpdf_dl_specialized);
       std::string d(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
       for (size_t i = d.find("BI"); i != std::string::npos; i = d.find("BI", i + 2)) {
         bool before = i == 0 || std::isspace(static_cast<unsigned char>(d[i - 1]));
@@ -1039,7 +744,7 @@ void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_
     try {
       std::string joined;
       for (auto& c : ph.getPageContents()) {
-        auto b = c.getStreamData(qpdf_dl_generalized);
+        auto b = c.getStreamData(qpdf_dl_specialized);
         joined.append(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
         joined.push_back('\n');
       }

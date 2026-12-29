@@ -170,13 +170,11 @@ void serialize(Ctx& ctx) {
   w.setRecompressFlate(true);
   w.setPreserveUnreferencedObjects(false);
   if (ctx.opt.noStandard) {
-    double v = versionNumber(ctx.opt.pdfVersion);
-    if (v > 0) {
-      w.setObjectStreamMode(v < 1.5 || signing ? qpdf_o_disable : qpdf_o_preserve);
-      w.forcePDFVersion(ctx.opt.pdfVersion);
-    } else {
-      w.setObjectStreamMode(signing ? qpdf_o_disable : qpdf_o_preserve);
-    }
+    const std::string& want = ctx.outVersion.empty() ? ctx.opt.pdfVersion : ctx.outVersion;
+    double v = versionNumber(want);
+    auto packing = ctx.objectStreams < 0 ? qpdf_o_preserve : ctx.objectStreams ? qpdf_o_generate : qpdf_o_disable;
+    w.setObjectStreamMode((v > 0 && v < 1.5) || signing ? qpdf_o_disable : packing);
+    if (v > 0) w.forcePDFVersion(want);
   } else if (ctx.pdf14Target()) {
     w.setObjectStreamMode(qpdf_o_disable);
     w.forcePDFVersion("1.4");
@@ -570,6 +568,7 @@ Result convertOnce(const unsigned char* data, std::size_t size, const Options& o
     const bool fullRun = !opt.noStandard;
     if (fullRun) passStructure(ctx);
     if (fullRun && opt.verifyOnly && (ctx.isA() || ctx.isX() || ctx.isE())) checkFileSyntax(ctx, data, size, wasEncrypted && !encryptionAllowed);
+    if (fullRun && opt.verifyOnly && ctx.isX() && !ctx.pdf14Target() && !ctx.pdf20Print()) setAsideNonPrinting(ctx);
     lap("structure");
     if (fullRun && !ctx.failed()) fixIccChannelCounts(ctx);
     if (fullRun && !ctx.failed()) passPages(ctx);
@@ -602,7 +601,7 @@ Result convertOnce(const unsigned char* data, std::size_t size, const Options& o
     lap("glyphclean");
     if (fullRun && !ctx.failed()) passTagging(ctx);
     lap("tagging");
-    if (!fullRun && !ctx.failed() && !opt.verifyOnly) applyVersionCompat(ctx, opt.pdfVersion);
+    if (!fullRun && !ctx.failed() && !opt.verifyOnly) applyVersionCompat(ctx, ctx.outVersion.empty() ? opt.pdfVersion : ctx.outVersion);
     if (!ctx.failed() && !opt.verifyOnly && opt.signDocument) addSignaturePlaceholder(ctx);
     if (!ctx.failed() && !opt.verifyOnly) passBookmarks(ctx);
     if (fullRun && !ctx.failed()) passMetadata(ctx);

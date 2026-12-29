@@ -899,7 +899,7 @@ FT_UInt gidForCode(const FontFacts& f, FT_Face face, uint32_t code, const Simple
     if (f.cid0 && FT_IS_CID_KEYED(face)) {
       for (FT_Long g = 0; g < face->num_glyphs; ++g) {
         FT_UInt cid = 0;
-        if (FT_Get_CID_From_Glyph_Index(face, static_cast<FT_UInt>(g), &cid) == 0 && cid == code) return static_cast<FT_UInt>(g);
+        if (FT_Get_CID_From_Glyph_Index(face, static_cast<FT_UInt>(g), &cid) == 0 && cid == code) return FT_IS_SFNT(face) ? static_cast<FT_UInt>(g) : cid;
       }
       return 0;
     }

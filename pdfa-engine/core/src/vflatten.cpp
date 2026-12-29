@@ -1050,7 +1050,7 @@ bool imageSamplesRaw(QPDFObjectHandle x, QPDFObjectHandle res, Colour& cs, int& 
       if (lk.isString()) {
         lookup = lk.getStringValue();
       } else if (lk.isStream()) {
-        auto b = lk.getStreamData(qpdf_dl_generalized);
+        auto b = lk.getStreamData(qpdf_dl_specialized);
         lookup.assign(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
       }
     } catch (...) {
@@ -1120,7 +1120,7 @@ bool imageSamplesRaw(QPDFObjectHandle x, QPDFObjectHandle res, Colour& cs, int& 
     std::string icc;
     if (cs.fam == "/ICCBased" && cs.space.isArray() && cs.space.getArrayItem(1).isStream()) {
       try {
-        auto b = cs.space.getArrayItem(1).getStreamData(qpdf_dl_generalized);
+        auto b = cs.space.getArrayItem(1).getStreamData(qpdf_dl_specialized);
         icc.assign(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
       } catch (...) {
         icc.clear();
@@ -1718,7 +1718,7 @@ bool flattenFormOverprint(Ctx& ctx, QPDFObjectHandle form) {
   if (!ok) return false;
   QPDFObjectHandle nc = page.getKey("/Contents");
   if (!nc.isStream()) return false;
-  auto buf = nc.getStreamData(qpdf_dl_generalized);
+  auto buf = nc.getStreamData(qpdf_dl_specialized);
   form.replaceStreamData(std::string(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize()), QPDFObjectHandle::newNull(),
                          QPDFObjectHandle::newNull());
   d.replaceKey("/Resources", page.getKey("/Resources"));

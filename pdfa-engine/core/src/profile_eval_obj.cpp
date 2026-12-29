@@ -231,7 +231,7 @@ const Events::ObjStats& objStats(const Events& ev) {
       }
       if (d.getKey("/DL").isInteger()) {
         try {
-          auto b = o.getStreamData(qpdf_dl_generalized);
+          auto b = o.getStreamData(qpdf_dl_specialized);
           if (static_cast<long long>(b->getSize()) != d.getKey("/DL").getIntValue()) st.dlBad = true;
         } catch (...) {
         }
@@ -2279,7 +2279,7 @@ int evImageJbig2(const PfAtom& a, const Subject& s, const Events&, bool&) {
   if (glob.isStream()) {
     out.insert("globals");
     try {
-      auto b = glob.getStreamData(qpdf_dl_generalized);
+      auto b = glob.getStreamData(qpdf_dl_specialized);
       for (auto& [k, v] : jbig2Segments(std::string(reinterpret_cast<const char*>(b->getBuffer()), b->getSize()))) segs[k] += v;
     } catch (...) {
     }

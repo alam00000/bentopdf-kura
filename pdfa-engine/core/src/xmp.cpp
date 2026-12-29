@@ -12,6 +12,7 @@
 #include "ctx.hh"
 #include "passes.hh"
 #include "util.hh"
+#include "xmpedit.hh"
 
 namespace pdfa {
 namespace {
@@ -130,11 +131,14 @@ bool parseDateFlexible(const std::string& raw, std::string& iso, std::string& pd
   return true;
 }
 
+}
+
 bool pdfDateToIso(const std::string& raw, std::string& iso) {
   std::string pdfDate;
   return parseDateFlexible(raw, iso, pdfDate);
 }
 
+namespace {
 struct InfoData {
   std::string title, author, subject, keywords, creator, producer;
   std::string createIso, modifyIso, trapped;
@@ -334,10 +338,11 @@ InfoData collectInfo(Ctx& ctx) {
     if (ctx.opt.level == Level::X1A && declared == "PDF/X-1:2001" &&
         cleanText(info.getKey("/GTS_PDFXConformance")) == "PDF/X-1a:2001")
       declared = "PDF/X-1a:2001";
-    if (x20 || (noInfo && ctx.opt.verifyOnly && !ctx.pdf14Target())) {
+    const bool xmpStandsIn = ctx.isX() && ctx.opt.verifyOnly && !ctx.pdf14Target();
+    if (x20 || xmpStandsIn) {
       std::string xmpOld = oldXmpText(ctx);
-      declared = xmpElementText(xmpOld, "GTS_PDFXVersion");
-      declaredVt = xmpElementText(xmpOld, "GTS_PDFVTVersion");
+      if (x20 || declared.empty()) declared = xmpElementText(xmpOld, "GTS_PDFXVersion");
+      if (x20 || noInfo) declaredVt = xmpElementText(xmpOld, "GTS_PDFVTVersion");
       if (d.createIso.empty()) {
         std::string c = xmpElementText(xmpOld, "xmp:CreateDate");
         if (isXmpDate(c)) d.createIso = c;
@@ -425,7 +430,7 @@ InfoData collectInfo(Ctx& ctx) {
         ctx.issue("TRAPPED_SET",
                   "document information /Trapped was not the name True or False; took " + fromXmp +
                       " from the XMP metadata",
-                  !(noInfo && ctx.opt.verifyOnly));
+                  !(xmpStandsIn && info.getKey("/Trapped").isNull()));
       }
     }
     if (trapped != "/True" && trapped != "/False") {
@@ -510,7 +515,7 @@ std::string printXmpProblem(const std::string& raw, const std::string& xVersion,
 namespace {
 bool streamText(QPDFObjectHandle s, std::string& out) {
   try {
-    auto buf = s.getStreamData(qpdf_dl_generalized);
+    auto buf = s.getStreamData(qpdf_dl_specialized);
     out.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
     return true;
   } catch (const std::exception&) {
@@ -580,6 +585,11 @@ void passMetadata(Ctx& ctx) {
         } else if (!v.isNull() && !date) {
           info[k] = std::string(1, '\0');
         }
+      }
+      static const std::set<std::string> elsewhere = {"Trapped", "GTS_PDFXVersion", "GTS_PDFXConformance", "GTS_PDFVTVersion"};
+      for (const std::string& k : ctx.isX() ? infoDict.getKeys() : std::set<std::string>()) {
+        QPDFObjectHandle v = infoDict.getKey(k);
+        if (v.isString() && !elsewhere.count(k.substr(1))) info.emplace(k.substr(1), v.getUTF8Value());
       }
       why = xmpInfoMismatch(mainXmp, info);
     }

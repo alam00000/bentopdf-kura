@@ -1571,7 +1571,7 @@ void buildInk(const Events& ev, SpatialCache& c) {
       QPDFObjectHandle lut = e.color.indexed && cs.isArray() && cs.getArrayNItems() >= 4 ? cs.getArrayItem(3) : QPDFObjectHandle();
       std::string table = lut.isString() ? lut.getStringValue() : std::string();
       if (lut.isStream()) {
-        auto b = lut.getStreamData(qpdf_dl_generalized);
+        auto b = lut.getStreamData(qpdf_dl_specialized);
         table.assign(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
       }
       if (n > 0 && !e.color.indexed && e.inlineSamples.size() >= px * n) {

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -20,6 +21,7 @@
 #include "colorconv.hh"
 #include "colorx.hh"
 #include "ctx.hh"
+#include "fixup.hh"
 #include "fonts_ft.hh"
 #include "images.hh"
 #include "passes.hh"
@@ -168,7 +170,7 @@ void classifySpace(Ctx& ctx, QPDFObjectHandle cs, QPDFObjectHandle res, ColorUsa
     return;
   }
   if (family == "/Pattern" && cs.getArrayNItems() >= 2) {
-    if (ctx.opt.verifyOnly) return;
+    if (ctx.opt.verifyOnly && !ctx.isX()) return;
     if (nameIs(cs.getArrayItem(1), "/DeviceRGB")) usage.rgbPatternBases.push_back(cs);
     classifySpace(ctx, cs.getArrayItem(1), res, usage, depth + 1);
     return;
@@ -322,6 +324,7 @@ void scanResources(Ctx& ctx, QPDFObjectHandle res, Visited& visited, ColorUsage&
       QPDFObjectHandle d = xo.getDict();
       std::string subtype = nameOf(d.getKey("/Subtype"));
       if (subtype == "/Image") {
+        if (ctx.isX() && !ctx.pdf14Target() && d.getKey("/ColorSpace").isNull() && jpxDeviceCmyk(xo)) classifyByName(ctx, "/DeviceCMYK", res, usage, 0);
         classifySpace(ctx, d.getKey("/ColorSpace"), res, usage, 0);
         continue;
       }
@@ -711,13 +714,15 @@ void collectSpecialSpaces(QPDFObjectHandle o, Visited& visited,
   }
 }
 
-bool sameValue(QPDFObjectHandle a, QPDFObjectHandle b, int depth = 0) {
+}
+
+bool sameValue(QPDFObjectHandle a, QPDFObjectHandle b, int depth) {
   if (depth > 16) return false;
   if (a.isIndirect() && b.isIndirect() && a.getObjGen() == b.getObjGen()) return true;
   if (a.isStream() && b.isStream()) {
     try {
-      auto x = a.getStreamData(qpdf_dl_generalized);
-      auto y = b.getStreamData(qpdf_dl_generalized);
+      auto x = a.getStreamData(qpdf_dl_specialized);
+      auto y = b.getStreamData(qpdf_dl_specialized);
       if (x->getSize() != y->getSize() || std::memcmp(x->getBuffer(), y->getBuffer(), x->getSize()) != 0) return false;
     } catch (...) {
       return false;
@@ -747,12 +752,27 @@ bool sameValue(QPDFObjectHandle a, QPDFObjectHandle b, int depth = 0) {
   return a.unparseResolved() == b.unparseResolved();
 }
 
+namespace {
+std::string comparableProfile(QPDFObjectHandle s) {
+  try {
+    auto buf = s.getStreamData(qpdf_dl_all);
+    std::string p(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+    if (p.size() < 128) return p;
+    for (auto [at, n] : {std::pair<size_t, size_t>{44, 4}, {64, 4}, {84, 16}}) std::fill_n(p.begin() + at, n, '\0');
+    return p;
+  } catch (...) {
+    return std::string();
+  }
+}
+
 struct OverprintState {
   bool fillIcc = false, strokeIcc = false, OP = false, op = false;
   long long opm = 0, tr = 0;
+  QPDFObjectHandle opmFrom;
 };
 
 thread_local std::vector<QPDFObjectHandle>* tUsedIcc = nullptr;
+thread_local std::vector<QPDFObjectHandle>* tOpmStates = nullptr;
 
 bool iccCmykSpace(QPDFObjectHandle cs, QPDFObjectHandle res) {
   if (cs.isName() && res.isDictionary() && res.getKey("/ColorSpace").isDictionary()) {
@@ -772,19 +792,8 @@ bool iccCmykSpace(QPDFObjectHandle cs, QPDFObjectHandle res) {
 bool sameProfile(QPDFObjectHandle a, QPDFObjectHandle b) {
   if (!a.isStream() || !b.isStream()) return false;
   if (a.getObjGen() == b.getObjGen()) return true;
-  std::string x, y;
-  try {
-    auto bx = a.getStreamData(qpdf_dl_generalized);
-    auto by = b.getStreamData(qpdf_dl_generalized);
-    x.assign(reinterpret_cast<const char*>(bx->getBuffer()), bx->getSize());
-    y.assign(reinterpret_cast<const char*>(by->getBuffer()), by->getSize());
-  } catch (...) {
-    return false;
-  }
-  if (x.size() != y.size() || x.size() < 100) return false;
-  std::string idx = x.substr(84, 16), idy = y.substr(84, 16), zero(16, '\0');
-  if (idx != zero && idy != zero && idx != idy) return false;
-  return x.compare(0, 84, y, 0, 84) == 0 && x.compare(100, std::string::npos, y, 100, std::string::npos) == 0;
+  std::string x = comparableProfile(a);
+  return x.size() >= 128 && x == comparableProfile(b);
 }
 
 class OverprintScan : public QPDFObjectHandle::ParserCallbacks {
@@ -832,7 +841,10 @@ class OverprintScan : public QPDFObjectHandle::ParserCallbacks {
     } else if (op == "gs" && last.isName() && res.isDictionary() && res.getKey("/ExtGState").isDictionary()) {
       QPDFObjectHandle gs = res.getKey("/ExtGState").getKey(last.getName());
       if (gs.isDictionary()) {
-        if (gs.getKey("/OPM").isNumber()) st.opm = static_cast<long long>(gs.getKey("/OPM").getNumericValue());
+        if (gs.getKey("/OPM").isNumber()) {
+          st.opm = static_cast<long long>(gs.getKey("/OPM").getNumericValue());
+          st.opmFrom = gs;
+        }
         if (gs.getKey("/OP").isBool()) {
           st.OP = gs.getKey("/OP").getBoolValue();
           if (!gs.getKey("/op").isBool()) st.op = st.OP;
@@ -848,7 +860,10 @@ class OverprintScan : public QPDFObjectHandle::ParserCallbacks {
     }
     bool fill = fillOps.count(op) || (textOps.count(op) && st.tr != 1 && st.tr != 3 && st.tr != 5 && st.tr != 7);
     bool stroke = strokeOps.count(op) || (textOps.count(op) && (st.tr == 1 || st.tr == 2 || st.tr == 5 || st.tr == 6));
-    if (st.opm == 1 && ((fill && st.fillIcc && st.op) || (stroke && st.strokeIcc && st.OP))) ++hits;
+    if (st.opm == 1 && ((fill && st.fillIcc && st.op) || (stroke && st.strokeIcc && st.OP))) {
+      ++hits;
+      if (tOpmStates) tOpmStates->push_back(st.opmFrom);
+    }
     ops.clear();
   }
 
@@ -908,6 +923,20 @@ int overprintViolations(Ctx& ctx) {
     }
   }
   return hits;
+}
+
+int resetIccOverprint(Ctx& ctx) {
+  std::vector<QPDFObjectHandle> states;
+  tOpmStates = &states;
+  overprintViolations(ctx);
+  tOpmStates = nullptr;
+  int n = 0;
+  for (QPDFObjectHandle g : states) {
+    if (numOf(g.getKey("/OPM"), 0) == 0) continue;
+    g.replaceKey("/OPM", QPDFObjectHandle::newInteger(0));
+    ++n;
+  }
+  return n;
 }
 
 bool sameColorRef(QPDFObjectHandle a, QPDFObjectHandle b) {
@@ -1111,47 +1140,14 @@ void fixIccIdenticalToIntent(Ctx& ctx, QPDFObjectHandle keepIntent) {
   if (!keepIntent.isDictionary()) return;
   QPDFObjectHandle prof = keepIntent.getKey("/DestOutputProfile");
   if (!prof.isStream()) return;
-  std::string oiBytes;
-  try {
-    auto buf = prof.getStreamData(qpdf_dl_all);
-    oiBytes.assign(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
-  } catch (...) {
-    return;
-  }
+  std::string oiBytes = comparableProfile(prof);
+  if (oiBytes.empty()) return;
   bool oiCmyk = oiBytes.size() >= 20 && oiBytes.substr(16, 4) == "CMYK";
-  bool anyIccCmyk = false;
-  for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-    if (obj.isStream() && obj.getDict().getKey("/N").isInteger() &&
-        obj.getDict().getKey("/N").getIntValue() == 4 &&
-        obj.getObjGen() != prof.getObjGen()) {
-      anyIccCmyk = true;
-      break;
-    }
-    if (obj.isArray() && obj.getArrayNItems() >= 2 &&
-        nameIs(obj.getArrayItem(0), "/ICCBased") && obj.getArrayItem(1).isStream() &&
-        obj.getArrayItem(1).getDict().getKey("/N").isInteger() &&
-        obj.getArrayItem(1).getDict().getKey("/N").getIntValue() == 4) {
-      anyIccCmyk = true;
-      break;
-    }
-  }
-  if (anyIccCmyk) {
-    int opm = 0;
-    int realOpm = ctx.opt.verifyOnly ? overprintViolations(ctx) : 0;
-    for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-      if (obj.isDictionary() && obj.getKey("/OPM").isInteger() &&
-          obj.getKey("/OPM").getIntValue() == 1) {
-        obj.replaceKey("/OPM", QPDFObjectHandle::newInteger(0));
-        ++opm;
-      }
-    }
-    if (ctx.opt.verifyOnly) opm = realOpm;
-    if (opm) {
-      ctx.issue("OVERPRINT_MODE_RESET",
-                "reset " + std::to_string(opm) +
-                    " overprint mode(s) to 0 (ICCBased CMYK colour spaces in use)",
-                true);
-    }
+  if (int opm = ctx.opt.verifyOnly ? overprintViolations(ctx) : resetIccOverprint(ctx)) {
+    ctx.issue("OVERPRINT_MODE_RESET",
+              "reset " + std::to_string(opm) +
+                  " overprint mode(s) to 0 (ICCBased CMYK colour spaces in use)",
+              true);
   }
   if (!oiCmyk) return;
   std::set<QPDFObjGen> identical;
@@ -1160,14 +1156,7 @@ void fixIccIdenticalToIntent(Ctx& ctx, QPDFObjectHandle keepIntent) {
     if (!obj.isStream() || obj.getObjGen() == prof.getObjGen()) continue;
     QPDFObjectHandle n = obj.getDict().getKey("/N");
     if (!n.isInteger() || n.getIntValue() != 4) continue;
-    try {
-      auto buf = obj.getStreamData(qpdf_dl_all);
-      if (buf->getSize() == oiBytes.size() &&
-          std::memcmp(buf->getBuffer(), oiBytes.data(), oiBytes.size()) == 0) {
-        identical.insert(obj.getObjGen());
-      }
-    } catch (...) {
-    }
+    if (comparableProfile(obj) == oiBytes) identical.insert(obj.getObjGen());
   }
   if (identical.empty()) return;
   int replaced = 0;
@@ -1202,30 +1191,11 @@ void fixIccIdenticalToIntent(Ctx& ctx, QPDFObjectHandle keepIntent) {
     }
   };
   for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) hunt(obj, 0);
-  int opm = 0;
-  for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-    if (obj.isDictionary() && obj.getKey("/OPM").isNumber() &&
-        obj.getKey("/OPM").getNumericValue() != 0) {
-      obj.replaceKey("/OPM", QPDFObjectHandle::newInteger(0));
-      ++opm;
-    }
-  }
-  if (ctx.opt.verifyOnly ? ctx.isX() && replaced > 0 : replaced || opm) {
+  if (replaced && (ctx.isX() || !ctx.opt.verifyOnly)) {
     ctx.issue("ICC_INTENT_DEDUPED",
               "replaced " + std::to_string(replaced) +
-                  " ICCBased space(s) identical to the output intent with DeviceCMYK and "
-                  "reset " +
-                  std::to_string(opm) + " overprint mode(s)",
+                  " ICCBased space(s) identical to the output intent with DeviceCMYK",
               true);
-  }
-}
-
-std::string iccStreamBytes(QPDFObjectHandle s) {
-  try {
-    auto buf = s.getStreamData(qpdf_dl_all);
-    return std::string(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
-  } catch (...) {
-    return std::string();
   }
 }
 
@@ -1242,7 +1212,7 @@ void collectGroupProfiles(QPDFObjectHandle holder, Visited& seen,
     QPDFObjectHandle cs = grp.getKey("/CS");
     if (cs.isArray() && cs.getArrayNItems() >= 2 && nameIs(cs.getArrayItem(0), "/ICCBased") &&
         cmykIccStream(cs.getArrayItem(1))) {
-      std::string bytes = iccStreamBytes(cs.getArrayItem(1));
+      std::string bytes = comparableProfile(cs.getArrayItem(1));
       if (!bytes.empty()) profiles.insert(bytes);
     }
   }
@@ -1303,7 +1273,7 @@ void fixIccIdenticalToGroups(Ctx& ctx) {
     std::set<QPDFObjGen> identical;
     for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
       if (!cmykIccStream(obj)) continue;
-      std::string bytes = iccStreamBytes(obj);
+      std::string bytes = comparableProfile(obj);
       if (!bytes.empty() && profiles.count(bytes)) identical.insert(obj.getObjGen());
     }
     if (identical.empty()) continue;
@@ -1340,6 +1310,72 @@ bool injectDefaultSpace(Ctx&, std::vector<QPDFObjectHandle>& scopes, const char*
     }
   }
   return changed;
+}
+
+void fixDeviceNAttributes(Ctx& ctx, const std::string& anchor) {
+  Visited visited;
+  std::vector<QPDFObjectHandle> seps, dns, attrs;
+  for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) collectSpecialSpaces(obj, visited, seps, dns, nullptr);
+  for (QPDFObjectHandle dn : dns) {
+    if (dn.getArrayNItems() >= 5 && dn.getArrayItem(4).isDictionary()) attrs.push_back(dn.getArrayItem(4));
+  }
+  int process = 0, gain = 0;
+  std::map<std::pair<std::string, std::string>, bool> before;
+  std::vector<QPDFObjectHandle> ordered;
+  bool clash = false, uneven = false;
+  std::map<std::string, double> solid;
+  std::vector<QPDFObjectHandle> solidities;
+  for (QPDFObjectHandle at : attrs) {
+    QPDFObjectHandle pr = at.getKey("/Process");
+    std::string cs = pr.isDictionary() ? nameOf(pr.getKey("/ColorSpace")) : std::string();
+    if ((cs == "/DeviceRGB" && anchor != "RGB ") || (cs == "/DeviceCMYK" && anchor != "CMYK") ||
+        (cs == "/DeviceGray" && anchor != "GRAY" && anchor != "CMYK")) {
+      at.removeKey("/Process");
+      if (nameIs(at.getKey("/Subtype"), "/NChannel")) at.replaceKey("/Subtype", QPDFObjectHandle::newName("/DeviceN"));
+      ++process;
+    }
+    QPDFObjectHandle mh = at.getKey("/MixingHints");
+    if (!mh.isDictionary()) continue;
+    if (mh.hasKey("/DotGain") && nameIs(at.getKey("/Subtype"), "/NChannel")) {
+      mh.removeKey("/DotGain");
+      ++gain;
+    }
+    QPDFObjectHandle so = mh.getKey("/Solidities");
+    if (so.isDictionary()) {
+      solidities.push_back(mh);
+      for (const std::string& k : so.getKeys()) {
+        double v = numOf(so.getKey(k), 0);
+        uneven = uneven || std::fabs(solid.emplace(k, v).first->second - v) > 1e-6;
+      }
+    }
+    QPDFObjectHandle order = mh.getKey("/PrintingOrder");
+    if (!order.isArray()) continue;
+    ordered.push_back(mh);
+    std::vector<std::string> names;
+    for (int i = 0; i < order.getArrayNItems() && i < 64; ++i) names.push_back(nameOf(order.getArrayItem(i)));
+    for (size_t i = 0; i < names.size(); ++i) {
+      for (size_t j = i + 1; j < names.size(); ++j) {
+        if (before.count({names[j], names[i]})) clash = true;
+        before[{names[i], names[j]}] = true;
+      }
+    }
+  }
+  if (process) {
+    if (!ctx.opt.verifyOnly) fixSpecialColorSpaces(ctx);
+    ctx.issue("DEVICEN_PROCESS_REMOVED",
+              std::to_string(process) + " DeviceN space(s) name process inks of another colour model than the output intent", true);
+  }
+  if (gain) {
+    ctx.issue("MIXING_HINTS_FIXED", "removed dot gain functions from the mixing hints of " + std::to_string(gain) + " NChannel space(s)", true);
+  }
+  if (uneven && !ctx.opt.verifyOnly) {
+    for (QPDFObjectHandle mh : solidities) mh.removeKey("/Solidities");
+    ctx.issue("MIXING_HINTS_FIXED", "removed solidities that contradict each other from the mixing hints of DeviceN spaces", true);
+  }
+  if (clash) {
+    for (QPDFObjectHandle mh : ordered) mh.removeKey("/PrintingOrder");
+    ctx.issue("MIXING_HINTS_FIXED", "removed printing orders that contradict each other from the mixing hints of DeviceN spaces", true);
+  }
 }
 
 void passColorPrint(Ctx& ctx, ColorUsage& usage) {
@@ -1834,6 +1870,13 @@ void passColorPrint(Ctx& ctx, ColorUsage& usage) {
     }
   }
 
+  if (!ctx.externalIntent() && !ctx.pdf14Target() && !ctx.isE() && ctx.opt.level != Level::VT2 && keepIntent.hasKey("/DestOutputProfileRef")) {
+    keepIntent.removeKey("/DestOutputProfileRef");
+    ctx.issue("OUTPUT_INTENT_PROFILE_REF_REMOVED",
+              "removed the external profile reference from an output intent that embeds its profile", true);
+  }
+  if (ctx.isX() && !ctx.pdf14Target()) fixDeviceNAttributes(ctx, anchor);
+
   if (anchor == "CMYK") {
     int spots = convertSpotRgbAlternates(ctx);
     if (spots) {
@@ -1844,13 +1887,13 @@ void passColorPrint(Ctx& ctx, ColorUsage& usage) {
     }
   }
 
-  if (!usage.rgbScopes.empty() && anchor != "RGB ") {
+  if ((!usage.rgbScopes.empty() || !usage.rgbPatternBases.empty()) && anchor != "RGB ") {
     QPDFObjectHandle srgb = buildIccStream(ctx, kSrgbIcc, kSrgbIccLen, 3);
     QPDFObjectHandle defRgb = QPDFObjectHandle::newArray();
     defRgb.appendItem(QPDFObjectHandle::newName("/ICCBased"));
     defRgb.appendItem(srgb);
     QPDFObjectHandle defRgbRef = ctx.pdf.makeIndirectObject(defRgb);
-    if (injectDefaultSpace(ctx, usage.rgbScopes, "/DefaultRGB", defRgbRef)) {
+    if (injectDefaultSpace(ctx, usage.rgbScopes, "/DefaultRGB", defRgbRef) || !usage.rgbPatternBases.empty()) {
       ctx.issue("DEFAULT_RGB_INJECTED",
                 "mapped DeviceRGB usage to sRGB via /DefaultRGB (colour-managed print)", true);
     }
@@ -2501,12 +2544,10 @@ void passColor(Ctx& ctx) {
 
   if (ctx.part >= 2 && (usage.cmyk || !usage.cmykScopes.empty())) {
     int opmLate = 0;
-    for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-      if (obj.isDictionary() && obj.getKey("/OPM").isNumber() &&
-          obj.getKey("/OPM").getNumericValue() != 0) {
-        obj.replaceKey("/OPM", QPDFObjectHandle::newInteger(0));
-        ++opmLate;
-      }
+    for (QPDFObjectHandle g : graphicsStates(ctx)) {
+      if (numOf(g.getKey("/OPM"), 0) == 0) continue;
+      g.replaceKey("/OPM", QPDFObjectHandle::newInteger(0));
+      ++opmLate;
     }
     if (opmLate) {
       ctx.issue("OVERPRINT_MODE_RESET",

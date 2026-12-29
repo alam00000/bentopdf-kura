@@ -25,16 +25,17 @@ std::string encodeJpeg(const std::string& samples, int width, int height, int co
                        int quality);
 std::string flateCompress(const std::string& data, int level = 6);
 bool flattenImageSMask(Ctx& ctx, QPDFObjectHandle image);
-RawImage decodeJpxData(const std::string& data, std::string& alphaOut);
+RawImage decodeJpxData(const std::string& data, std::string& alphaOut, bool indices = false);
 
-bool jpxPdfaConformant(const std::string& data, bool hasColorSpace, bool archive);
+bool jpxDeviceCmyk(QPDFObjectHandle image);
+bool jpxPdfaConformant(const std::string& data, bool hasColorSpace, bool archive, bool unsignedOnly = false);
 bool transcodeJpxImage(Ctx& ctx, QPDFObjectHandle image, bool mustSucceed = true);
 bool reduceImageDepth(Ctx& ctx, QPDFObjectHandle image);
 bool repackImageBits(QPDFObjectHandle image, int target);
 bool jpxPrintDepthOk(const std::string& data);
 void retagDctColorSpace(Ctx& ctx, QPDFObjectHandle image);
 bool reencodeJbig2Image(Ctx& ctx, QPDFObjectHandle image, bool mustSucceed = true);
-RawImage decodeDctData(const std::string& data, bool& cmykInverted);
+RawImage decodeDctData(const std::string& data);
 bool inflateData(const std::string& in, std::string& out);
 void passImageResolution(Ctx& ctx);
 void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_t minSize);

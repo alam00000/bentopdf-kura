@@ -1327,14 +1327,21 @@ std::string xmpInfoMismatch(const std::string& raw, const std::map<std::string, 
     else if (key == "Subject") have = alt("description", xv);
     else if (key == "Author") {
       const XProp* p = prop(kDc, "creator");
-      have = p && p->kind == 2 && p->kids.size() == 1;
+      have = p && p->kind == 2 && p->arr != "Bag" && p->arr != "Alt" && p->kids.size() == 1;
       if (have) xv = p->kids[0].value;
     } else {
       static const std::map<std::string, std::pair<std::string, const char*>> simple = {
           {"Keywords", {kPdf, "Keywords"}}, {"Producer", {kPdf, "Producer"}}, {"Creator", {kXmp, "CreatorTool"}},
           {"CreationDate", {kXmp, "CreateDate"}}, {"ModDate", {kXmp, "ModifyDate"}}};
       auto it = simple.find(key);
-      if (it == simple.end()) continue;
+      if (it == simple.end()) {
+        for (const std::string& ns : {kPdf, kXmp, kDc, std::string("http://ns.adobe.com/xap/1.0/mm/")}) {
+          const XProp* p = prop(ns, key.c_str());
+          if (p && p->kind == 0 && p->value == kv.second)
+            return "document information entry " + key + " is repeated in a predefined XMP schema";
+        }
+        continue;
+      }
       const XProp* p = prop(it->second.first, it->second.second);
       have = p && p->kind == 0;
       if (have) xv = p->value;
