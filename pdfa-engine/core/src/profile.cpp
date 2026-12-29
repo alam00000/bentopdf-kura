@@ -1083,7 +1083,8 @@ Place placeOf(int page, const Box& box, const Facts& facts) {
 }
 
 Box seenPart(const Box& b, const Box& clip) {
-  if (!b.valid || !clip.valid || !boxesIntersect(b, clip)) return b;
+  if (!b.valid) return clip;
+  if (!clip.valid || !boxesIntersect(b, clip)) return b;
   Box r = b;
   r.x0 = std::max(b.x0, clip.x0);
   r.y0 = std::max(b.y0, clip.y0);
