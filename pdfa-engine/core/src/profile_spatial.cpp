@@ -2176,7 +2176,8 @@ void loadProfileShapes(const PfProfile& prof, Events& ev) {
 }
 
 long long sweepFormObjects(const std::vector<const PfCondition*>& conds, int logic, const Events& ev,
-                           std::map<int, long long>& perPage, bool& supported) {
+                           std::map<int, long long>& perPage, bool& supported,
+                           std::vector<std::pair<int, Box>>* found) {
   SpatialCache& c = cacheOf(ev);
   long long hits = 0;
   for (const PageFacts& p : ev.pages) {
@@ -2197,6 +2198,7 @@ long long sweepFormObjects(const std::vector<const PfCondition*>& conds, int log
       if (combined) {
         ++hits;
         ++perPage[f.page];
+        if (found) found->push_back({f.page, f.bbox});
       }
     }
   }

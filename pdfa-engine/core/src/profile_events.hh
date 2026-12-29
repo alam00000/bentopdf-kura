@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "pdfa/pdfa.hh"
 #include "util.hh"
 
 namespace pdfa {
@@ -354,6 +355,7 @@ struct Events {
   const unsigned char* inputData = nullptr;
   std::size_t inputSize = 0;
   mutable std::shared_ptr<void> extCache;
+  mutable std::vector<Issue> standardIssues;
 };
 
 struct Gs {

@@ -27,6 +27,7 @@ struct KuraResultImpl {
   std::string error_code;
   std::string error;
   std::string suggested;
+  std::string report;
   std::vector<IssueStore> issueStore;
   std::vector<IssueStore> analysisStore;
   std::vector<kura_issue> issues;
@@ -129,6 +130,16 @@ void applyOptions(const kura_options* options, pdfa::Options& opt) {
     opt.rasterDpi = options->raster_dpi;
   }
   opt.rasterizeAllPages = options->rasterize_all_pages != 0;
+  opt.placesPerCheck = options->places_per_check;
+  opt.visibleLayersOnly = options->visible_layers_only != 0;
+  if (options->page_range) opt.pageRange = options->page_range;
+  if (options->input_name) opt.inputName = options->input_name;
+  std::vector<std::string> iccFolders = splitLines(options->icc_folders);
+  if (!iccFolders.empty()) {
+    opt.loadIcc = [iccFolders](const std::string& name, std::string& bytes) {
+      return pdfa::loadIccFromFolders(iccFolders, name, bytes);
+    };
+  }
   if (options->preflight_profile) opt.preflightProfile = options->preflight_profile;
   if (options->profile_vars) {
     pdfa::Json vars;
@@ -211,7 +222,12 @@ extern "C" kura_result* kura_convert(const unsigned char* data, size_t size, con
   try {
     pdfa::Options opt;
     pdfa::Level parsed;
-    if (!level || !pdfa::levelFromString(level, parsed)) {
+    const bool none = level && std::string(level) == "none";
+    if (none) {
+      parsed = opt.level;
+      opt.noStandard = true;
+      opt.levelFromProfile = true;
+    } else if (!level || !pdfa::levelFromString(level, parsed)) {
       fillFailure(impl, "BAD_LEVEL", "unknown conformance level");
       return &impl->pub;
     }
@@ -243,6 +259,8 @@ extern "C" kura_result* kura_convert(const unsigned char* data, size_t size, con
     impl->pub.issue_count = impl->issues.size();
     impl->pub.analysis = impl->analysis.empty() ? nullptr : impl->analysis.data();
     impl->pub.analysis_count = impl->analysis.size();
+    impl->report = pdfa::reportJson(r);
+    impl->pub.report = impl->report.c_str();
     return &impl->pub;
   } catch (...) {
     fillFailure(impl, "INTERNAL_ERROR", "conversion aborted by an unrecognized error");

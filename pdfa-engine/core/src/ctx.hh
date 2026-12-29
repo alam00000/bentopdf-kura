@@ -39,6 +39,7 @@ struct Ctx {
   std::map<std::string, std::set<int>> ruleHitPages{};
   const unsigned char* src = nullptr;
   size_t srcSize = 0;
+  std::string currentFix{};
 
   bool isA() const { return fam == Family::PDFA; }
   bool isX() const { return fam == Family::PDFX || fam == Family::PDFVT; }
@@ -83,6 +84,7 @@ struct Ctx {
     i.detail = detail;
     i.fixed = fixed;
     i.severity = issueSeverity(code);
+    i.source = currentFix;
     if (currentPage > 0) i.pages.push_back(currentPage);
     if (opt.trace) opt.trace("issue " + code + (currentPage > 0 ? " p" + std::to_string(currentPage) : "") + ": " + detail);
     res.issues.push_back(std::move(i));

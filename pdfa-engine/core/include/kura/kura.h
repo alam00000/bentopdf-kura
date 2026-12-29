@@ -62,6 +62,12 @@ typedef struct {
   size_t ocr_page_count;
   const char* profile_vars;  /* JSON object {"name": value} overriding the profile's variables */
   const char* cjk_font_folder;  /* folder holding NotoSans{SC,TC,JP,KR}-{Regular,Bold}.ttf; KURA_FONT_DIR when unset */
+  /* Added in 1.5. */
+  const char* icc_folders;  /* newline-separated folders searched for the colour profiles a preflight profile names */
+  int places_per_check;     /* > 0: the report lists where each check hit, at most this many places */
+  const char* page_range;   /* keep findings on these pages only, e.g. "1-3,7" */
+  const char* input_name;   /* file name offered to the profile's variables */
+  int visible_layers_only;  /* checks skip objects on hidden layers */
 } kura_options;
 
 /* A finding.  severity: 1 info, 2 warning, 3 error.  pages are 1-based; an
@@ -89,6 +95,8 @@ typedef struct {
   size_t issue_count;
   const kura_issue* analysis;
   size_t analysis_count;
+  /* Added in 1.5: every finding with its places, as UTF-8 JSON. */
+  const char* report;
 } kura_result;
 
 /* Result of reading an e-invoice PDF.  ok = the PDF was readable; einvoice =
@@ -111,6 +119,8 @@ typedef struct {
   size_t warning_count;
 } kura_invoice;
 
+/* level "none" converts to no standard: only the preflight profile runs, and its
+ * convert.level is honoured. */
 kura_result* kura_convert(const unsigned char* data, size_t size, const char* level,
                           const kura_options* options) KURA_NOEXCEPT;
 

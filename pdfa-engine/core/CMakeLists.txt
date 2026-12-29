@@ -31,6 +31,7 @@ add_library(pdfa_core STATIC
   src/outline.cpp
   src/profile.cpp
   src/profile_parse.cpp
+  src/report_json.cpp
   src/check_registry.cpp
   src/profile_fixups.cpp
   src/profile_scan.cpp
@@ -167,6 +168,7 @@ endif()
 
 option(KURA_WITH_ZXING "Use zxing-cpp for barcode creation and reading" ON)
 if(KURA_WITH_ZXING AND NOT EMSCRIPTEN)
+  find_package(Threads QUIET)
   find_package(ZXing CONFIG QUIET)
   if(ZXing_FOUND)
     target_link_libraries(pdfa_core PUBLIC ZXing::ZXing)

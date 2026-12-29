@@ -111,6 +111,7 @@ struct Options {
   bool visibleLayersOnly = false;
   int hitsPerPage = 0;
   int hitsPerDoc = 0;
+  int placesPerCheck = 0;
   std::string externalProfileUrl;
   std::function<bool(const std::string& name, std::string& bytes)> loadIcc;
   bool rasterizeAllPages = false;
@@ -145,12 +146,23 @@ struct Options {
       ocrPage;
 };
 
+struct Place {
+  int page = 0;
+  bool hasBox = false;
+  double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  std::string facts;
+};
+
 struct Issue {
   std::string code;
   std::string detail;
   bool fixed = false;
   int severity = 0;        // 1 info, 2 warning, 3 error; 0 not yet classified
   std::vector<int> pages{};  // 1-based page numbers the finding refers to; empty = whole document
+  std::string source{};      // name of the check or id of the fix that produced it
+  std::string about{};       // description of the check
+  long long count = 0;       // number of hits
+  std::vector<Place> places{};
 };
 
 struct Result {
@@ -166,6 +178,8 @@ struct Result {
 };
 
 Result convert(const unsigned char* data, std::size_t size, const Options& options);
+
+std::string reportJson(const Result& result);
 
 bool verifyPassword(const unsigned char* data, std::size_t size, const std::string& password);
 

@@ -4902,6 +4902,7 @@ void passProfileFixups(Ctx& ctx) {
     fix.args = ctx.opt.profileFixOps[fi].second;
     auto fn = fixTable().find(fix.id);
     if (fn == fixTable().end()) continue;
+    ctx.currentFix = fix.id;
     std::vector<QPDFPageObjectHelper> selected;
     std::vector<int> selectedIdx;
     auto rulesIt = ctx.opt.profileFixRules.find(fi);
@@ -4926,5 +4927,6 @@ void passProfileFixups(Ctx& ctx) {
     FixupCtx f{ctx, restricted ? selected : pages, fix, selectedIdx, static_cast<int>(pages.size())};
     fn->second(f);
   }
+  ctx.currentFix.clear();
 }
 }

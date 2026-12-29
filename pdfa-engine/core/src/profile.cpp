@@ -33,6 +33,7 @@
 #include "profile_events.hh"
 #include "profile_ext.hh"
 #include "profile_spatial.hh"
+#include "profile_vars.hh"
 #include "util.hh"
 
 namespace pdfa {
@@ -1021,6 +1022,128 @@ bool kindIs(const PfAtom& a, const char* kind) {
   return false;
 }
 
+namespace {
+std::string factText(const std::string& s) {
+  Json j;
+  j.type = Json::kStr;
+  j.str = s;
+  return jsonText(j);
+}
+
+std::string factNumber(double v) {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.6g", std::isfinite(v) ? v : 0.0);
+  return buf;
+}
+
+class Facts {
+ public:
+  explicit Facts(const char* kind) { add("kind", std::string(kind)); }
+  void add(const char* key, const std::string& v) { raw(key, factText(v)); }
+  void add(const char* key, double v) { raw(key, factNumber(v)); }
+  void add(const char* key, const std::vector<double>& v) {
+    std::string t = "[";
+    for (size_t i = 0; i < v.size() && i < 32; ++i) t += (i ? "," : "") + factNumber(v[i]);
+    raw(key, t + "]");
+  }
+  void add(const char* key, const std::vector<std::string>& v) {
+    std::string t = "[";
+    for (size_t i = 0; i < v.size() && i < 32; ++i) t += (i ? "," : "") + factText(v[i]);
+    raw(key, t + "]");
+  }
+  void color(const ColorInfo& c, const std::vector<double>& values) {
+    add("color", c.cls);
+    if (!c.spot.empty()) add("spot", c.spot);
+    if (!c.colorants.empty()) add("colorants", c.colorants);
+    if (!values.empty()) add("values", values);
+  }
+  void state(bool overprint, const GsExtra& x, bool stroke) {
+    if (overprint) add("overprint", 1.0);
+    double alpha = stroke ? x.alphaStroke : x.alphaFill;
+    if (alpha < 1) add("opacity", alpha);
+    if (x.blendMode != "Normal") add("blend", x.blendMode);
+  }
+  std::string text() const { return "{" + out_ + "}"; }
+
+ private:
+  void raw(const char* key, const std::string& v) { out_ += (out_.empty() ? "" : ",") + factText(key) + ":" + v; }
+  std::string out_;
+};
+
+Place placeOf(int page, const Box& box, const Facts& facts) {
+  Place p;
+  p.page = page;
+  p.hasBox = box.valid;
+  p.x0 = box.x0;
+  p.y0 = box.y0;
+  p.x1 = box.x1;
+  p.y1 = box.y1;
+  p.facts = facts.text();
+  return p;
+}
+
+Box seenPart(const Box& b, const Box& clip) {
+  if (!b.valid || !clip.valid || !boxesIntersect(b, clip)) return b;
+  Box r = b;
+  r.x0 = std::max(b.x0, clip.x0);
+  r.y0 = std::max(b.y0, clip.y0);
+  r.x1 = std::min(b.x1, clip.x1);
+  r.y1 = std::min(b.y1, clip.y1);
+  return r;
+}
+
+Place placeOf(const PaintEvent& e, const Events&) {
+  Facts f(e.shade ? "gradient" : e.stroke ? "line" : "fill");
+  f.color(e.color, e.comps);
+  if (e.stroke) f.add("width", e.width);
+  f.state(e.overprint, e.x, e.stroke);
+  return placeOf(e.page, seenPart(e.bbox, e.clip), f);
+}
+
+Place placeOf(const TextEvent& e, const Events&) {
+  Facts f("text");
+  f.add("font", e.fontName);
+  f.add("size", e.sizePt);
+  f.color(e.color, e.comps);
+  f.state(e.overprint, e.x, e.renderMode == 1);
+  return placeOf(e.page, seenPart(e.bbox, e.clip), f);
+}
+
+Place placeOf(const ImageEvent& e, const Events&) {
+  Facts f(e.mask ? "stencil" : "image");
+  f.add("ppi", e.ppi);
+  f.add("pixels", std::vector<double>{static_cast<double>(e.width), static_cast<double>(e.height)});
+  f.add("bits", e.bpc);
+  f.add("filters", std::vector<std::string>(e.filters.begin(), e.filters.end()));
+  f.color(e.color, e.mask ? e.comps : std::vector<double>());
+  f.state(e.overprint, e.x, false);
+  return placeOf(e.page, seenPart(e.bbox, e.clip), f);
+}
+
+Place placeOf(const PageFacts& e, const Events&) {
+  Facts f("page");
+  f.add("points", std::vector<double>{e.wPt, e.hPt});
+  return placeOf(e.page, e.crop.valid ? e.crop : e.media, f);
+}
+
+Place placeOf(const AnnotFacts& e, const Events&) {
+  Facts f("annotation");
+  f.add("type", e.subtype);
+  return placeOf(e.page, e.rect, f);
+}
+
+Place placeOf(const FontFacts& e, const Events& ev) {
+  Facts f("font");
+  f.add("font", e.baseFont);
+  f.add("type", e.subtype);
+  f.add("embedded", e.embedded ? 1.0 : 0.0);
+  for (const TextEvent& t : ev.texts) {
+    if (t.fontOg == e.og && t.page > 0) return placeOf(t.page, seenPart(t.bbox, t.clip), f);
+  }
+  return placeOf(0, Box(), f);
+}
+}
+
 void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
   for (const PfRule& rule : prof.rules) {
     struct HitCapture {
@@ -1086,6 +1209,11 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
     bool supported = !mixed;
     long long hits = 0;
     std::set<int> pages;
+    std::vector<Place> places;
+    auto keep = [&](const auto& e) {
+      if (static_cast<int>(places.size()) < ctx.opt.placesPerCheck) places.push_back(placeOf(e, ev));
+    };
+    ev.standardIssues.clear();
 
     int curPage = 0;
     std::string unsupTok;
@@ -1155,6 +1283,7 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
           ++perPage[e.page];
           ++hits;
           pages.insert(e.page);
+          keep(e);
         }
       }
     };
@@ -1183,12 +1312,16 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
           ++perPage[e.page];
           ++hits;
           pages.insert(e.page);
+          keep(e);
         }
       }
     } else if (supported && dom == Domain::kFont) {
       for (const auto& e : ev.fonts) {
         if (!supported) break;
-        if (ruleMatches(&e)) ++hits;
+        if (!ruleMatches(&e)) continue;
+        ++hits;
+        keep(e);
+        if (!places.empty() && places.back().page > 0 && ctx.opt.placesPerCheck > 0) pages.insert(places.back().page);
       }
     }
     else if (supported && dom == Domain::kNone) {
@@ -1199,7 +1332,11 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
       for (const PfAtom* a : atoms) formRule = formRule || kindIs(*a, "form_xobject");
       if (formRule) {
         std::map<int, long long> fp;
-        hits += sweepFormObjects(conds, rule.logic, ev, fp, supported);
+        std::vector<std::pair<int, Box>> forms;
+        hits += sweepFormObjects(conds, rule.logic, ev, fp, supported, &forms);
+        for (const auto& [pg, box] : forms) {
+          if (static_cast<int>(places.size()) < ctx.opt.placesPerCheck) places.push_back(placeOf(pg, box, Facts("form")));
+        }
         for (const auto& [pg, n] : fp) {
           perPage[pg] += n;
           pages.insert(pg);
@@ -1211,6 +1348,8 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
           {"CHECK_NOT_EVALUATED",
            rule.name + ": uses checks Kura cannot evaluate for this file" + (unsupTok.empty() ? "" : " (" + unsupTok + ")"),
            false});
+      ctx.res.analysis.back().source = rule.name;
+      ctx.res.analysis.back().about = unsupTok;
       continue;
     }
     if (!rule.reportPageHits.empty()) {
@@ -1222,6 +1361,7 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
           pages.insert(pg);
         }
       }
+      places.erase(std::remove_if(places.begin(), places.end(), [&](const Place& p) { return !pages.count(p.page); }), places.end());
     }
     if (!rule.reportDocHits.empty() && !hitsSatisfy(hits, rule.reportDocHits)) {
       hits = 0;
@@ -1238,7 +1378,19 @@ void reportRuleHits(Ctx& ctx, const PfProfile& prof, const Events& ev) {
       hit.detail = detail;
       hit.severity = sev;
       hit.pages.assign(pages.begin(), pages.end());
+      hit.source = rule.name;
+      hit.about = rule.description;
+      hit.count = hits;
+      hit.places = std::move(places);
       ctx.res.analysis.push_back(std::move(hit));
+      if (ctx.opt.placesPerCheck > 0) {
+        for (Issue i : ev.standardIssues) {
+          i.source = rule.name;
+          i.about = i.code;
+          i.code = "STANDARD_ISSUE";
+          ctx.res.analysis.push_back(std::move(i));
+        }
+      }
     }
   }
 }
@@ -1368,7 +1520,10 @@ void applyProfileFixes(Options& opt, std::vector<Issue>& notes) {
   if (!parseKuraJson(opt.preflightProfile, prof) || prof.fixes.empty()) return;
   std::set<std::string> noted;
   auto scheduled = [&](const PfFix& f, const std::string& what) {
-    if (noted.insert(f.id).second) notes.push_back({"FIX_SCHEDULED", f.id + ": " + what, true});
+    if (noted.insert(f.id).second) {
+      notes.push_back({"FIX_SCHEDULED", f.id + ": " + what, true});
+      notes.back().source = f.id;
+    }
   };
   for (const PfFix& f : prof.fixes) {
     if (f.fix < 0) {

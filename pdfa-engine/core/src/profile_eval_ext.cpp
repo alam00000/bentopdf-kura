@@ -1539,13 +1539,24 @@ std::string standardLevel(const std::string& s) {
   return it == m.end() ? std::string() : it->second;
 }
 
-long long violations(const unsigned char* data, size_t size, const std::string& standard, bool& ok) {
+long long violations(const unsigned char* data, size_t size, const std::string& standard, bool& ok,
+                     std::vector<Issue>* found = nullptr) {
   ok = false;
   if (standard == "pdfua-1") {
     try {
-      long long n = static_cast<long long>(uaCheck(data, size, "").size());
+      std::vector<UaFinding> all = uaCheck(data, size, "");
       ok = true;
-      return n;
+      if (found) {
+        for (const UaFinding& u : all) {
+          Issue i;
+          i.code = u.checkpoint;
+          i.detail = u.detail;
+          i.severity = 3;
+          i.pages.assign(u.pages.begin(), u.pages.end());
+          found->push_back(std::move(i));
+        }
+      }
+      return static_cast<long long>(all.size());
     } catch (...) {
       return 1;
     }
@@ -1560,7 +1571,11 @@ long long violations(const unsigned char* data, size_t size, const std::string& 
   ok = true;
   if (r.compliant) return 0;
   long long n = 0;
-  for (const Issue& i : r.issues) n += i.fixed && !issueIsNormalization(i.code);
+  for (const Issue& i : r.issues) {
+    if (!i.fixed || issueIsNormalization(i.code)) continue;
+    ++n;
+    if (found) found->push_back(i);
+  }
   return std::max<long long>(n, 1);
 }
 
@@ -1954,9 +1969,11 @@ int evalConformance(const PfAtom& a, const Subject&, const Events& ev, bool& sup
     return 0;
   }
   bool ok = false;
-  long long n = violations(ev.inputData, ev.inputSize, standard, ok);
+  std::vector<Issue> found;
+  long long n = violations(ev.inputData, ev.inputSize, standard, ok, &found);
   bool meets = ok && n == 0;
   int r = compare(Value(meets), a);
+  if (r && !meets) ev.standardIssues.insert(ev.standardIssues.end(), found.begin(), found.end());
   return r && !meets ? static_cast<int>(std::min<long long>(std::max<long long>(n, 1), 1000000)) : r;
 }
 
