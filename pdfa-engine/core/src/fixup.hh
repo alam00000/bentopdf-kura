@@ -54,7 +54,7 @@ std::string lastFilter(QPDFObjectHandle d);
 QPDFObjectHandle findOrAddLayer(Ctx& ctx, const std::string& label, const std::string& procStep);
 std::vector<std::string> ruleIdsFor(Ctx& ctx, const std::string& checkName);
 QPDFObjectHandle formOf(Ctx& ctx, const std::string& body, double w, double h, QPDFObjectHandle res);
-int placeStamp(const FixupCtx& f, const std::function<QPDFObjectHandle(int, double&, double&)>& make, const std::string& resName, double scale);
+int placeStamp(const FixupCtx& f, const std::function<QPDFObjectHandle(int, double&, double&)>& make, const std::string& resName, double scale, bool asSeen = false);
 std::string fmtCm(double a, double b, double c, double d, double e, double f);
 void transformPageContent(Ctx& ctx, QPDFPageObjectHelper& ph, double a, double d, double e, double f);
 void scaleBox(QPDFObjectHandle page, const std::string& key, double a, double d, double e, double f);
@@ -76,5 +76,15 @@ void keepTrim(QPDFPageObjectHelper& ph, const std::string& target, const double 
 int quarterTurns(QPDFPageObjectHelper& ph);
 void walkStruct(QPDFObjectHandle node, std::set<QPDFObjGen>& seen, int depth, const std::function<void(QPDFObjectHandle)>& fn);
 bool hasContentKids(QPDFObjectHandle e);
+struct LibColor {
+  std::string name;
+  double lab[3];
+  ColorValue look;
+};
+std::vector<LibColor> loadColorLibrary(const std::string& path);
+std::string plainSpotName(const std::string& name);
+bool fixPlaceColourBar(const FixupCtx& f);
+bool fixPlaceInkNames(const FixupCtx& f);
+FixFn findPressFix(const std::string& id);
 int setRenderingIntent(const FixupCtx& f, const std::vector<QPDFObjectHandle>& states, const std::string& intent, bool onlyUnknown);
 }

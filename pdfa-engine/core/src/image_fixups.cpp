@@ -980,4 +980,11 @@ FixFn findImageFix(const std::string& id) {
   auto it = table.find(id);
   return it == table.end() ? nullptr : it->second;
 }
+
+void storeFlattened(Ctx& ctx, QPDFObjectHandle image, std::string& samples, int width, int height, int comps, bool lossy) {
+  const std::string& codec = ctx.flattenPacking.codec;
+  if (codec.empty() || codec == "automatic" || !writePixels(image, samples, width, height, comps, codec, ctx.flattenPacking.quality)) {
+    storePixels(image, samples, width, height, comps, lossy);
+  }
+}
 }

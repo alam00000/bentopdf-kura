@@ -818,7 +818,7 @@ bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool p
   QPDFObjectHandle img = drawn;
   if (!current) {
     img = QPDFObjectHandle::newStream(&ctx.pdf, "");
-    storePixels(img, rgb, w, h, 3, drawsPhotos(ph.getAttribute("/Resources", false)));
+    storeFlattened(ctx, img, rgb, w, h, 3, drawsPhotos(ph.getAttribute("/Resources", false)));
     QPDFObjectHandle id = img.getDict();
     id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
     id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));

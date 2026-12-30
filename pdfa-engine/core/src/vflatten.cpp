@@ -1939,7 +1939,7 @@ QPDFObjectHandle pictureOf(Env& env, std::string& rgb, std::vector<InkPlate>& pl
     plates.clear();
   }
   QPDFObjectHandle img = QPDFObjectHandle::newStream(&env.ctx.pdf, "");
-  storePixels(img, rgb, w, h, n, photos);
+  storeFlattened(env.ctx, img, rgb, w, h, n, photos);
   QPDFObjectHandle id = img.getDict();
   id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
   id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
@@ -2271,7 +2271,7 @@ bool vectorFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, int* r
     }
     QPDFObjectHandle d = sm.x.getDict();
     QPDFObjectHandle img = QPDFObjectHandle::newStream(&ctx.pdf, "");
-    storePixels(img, data, w, h, static_cast<int>(u));
+    storeFlattened(ctx, img, data, w, h, static_cast<int>(u));
     QPDFObjectHandle id = img.getDict();
     id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
     id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
@@ -2347,7 +2347,7 @@ bool vectorFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, int* r
         }
         const Colour& fr = full->colour;
         QPDFObjectHandle img = QPDFObjectHandle::newStream(&ctx.pdf, "");
-        storePixels(img, data, mw, mh, static_cast<int>(u));
+        storeFlattened(ctx, img, data, mw, mh, static_cast<int>(u));
         QPDFObjectHandle id = img.getDict();
         id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
         id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
@@ -2749,7 +2749,7 @@ bool vectorFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, int* r
           }
         }
         QPDFObjectHandle img = QPDFObjectHandle::newStream(&ctx.pdf, "");
-        storePixels(img, data, W, H, static_cast<int>(u));
+        storeFlattened(ctx, img, data, W, H, static_cast<int>(u));
         QPDFObjectHandle id = img.getDict();
         id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
         id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));

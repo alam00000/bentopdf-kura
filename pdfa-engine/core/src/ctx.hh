@@ -28,6 +28,10 @@ struct Ctx {
   std::map<QPDFObjGen, QPDFObjectHandle> blankType3{};
   std::map<std::string, QPDFObjectHandle> fittedPrograms{};
   bool flattenOverprint = false;
+  struct Packing {
+    std::string codec;
+    int quality = 92;
+  } flattenPacking{};
   int pictureSpace = 0;
   std::set<QPDFObjGen> redrawnPages{};
   std::set<QPDFObjGen> iccChecked{};

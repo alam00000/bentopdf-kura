@@ -240,7 +240,11 @@ QPDFObjectHandle boxOnPage(QPDFPageObjectHelper& ph, const std::string& name) {
     b = ph.getAttribute(name == "TrimBox" ? "/CropBox" : "/MediaBox", true);
   }
   if (!b.isArray()) b = ph.getAttribute("/MediaBox", true);
-  return b;
+  if (name == "MediaBox") return b;
+  double r[4], m[4];
+  if (!readBox(b, r) || !readBox(ph.getAttribute("/MediaBox", false), m)) return b;
+  for (int i : {0, 1}) r[i] = std::max(r[i], m[i]), r[i + 2] = std::min(r[i + 2], m[i + 2]);
+  return r[2] > r[0] && r[3] > r[1] ? newBox(r[0], r[1], r[2], r[3]) : newBox(m[0], m[1], m[2], m[3]);
 }
 
 namespace {
@@ -848,8 +852,44 @@ void keepInside(std::vector<unsigned char>& on, int w, int h, QPDFPageObjectHelp
   for (size_t i = 0; i < on.size(); ++i) on[i] = on[i] && keep[i];
 }
 
+using Loops = std::vector<std::vector<std::pair<double, double>>>;
+
+Loops parseLoops(const std::string& text) {
+  Loops out;
+  std::istringstream all(text);
+  for (std::string part; std::getline(all, part, ';');) {
+    std::istringstream in(part);
+    std::vector<std::pair<double, double>> loop;
+    for (double x, y; in >> x >> y;) loop.push_back({x, y});
+    if (loop.size() > 2) out.push_back(std::move(loop));
+  }
+  return out;
+}
+
+void fillLoops(const Loops& loops, const PagePixels& p, std::vector<unsigned char>& on) {
+  const double sx = p.w / (p.box[2] - p.box[0]), sy = p.h / (p.box[3] - p.box[1]);
+  std::vector<double> cuts;
+  for (int y = 0; y < p.h; ++y) {
+    const double at = p.box[3] - (y + 0.5) / sy;
+    cuts.clear();
+    for (const auto& l : loops) {
+      for (size_t i = 0; i < l.size(); ++i) {
+        const auto &a = l[i], &b = l[(i + 1) % l.size()];
+        if ((a.second <= at) != (b.second <= at)) cuts.push_back(a.first + (at - a.second) / (b.second - a.second) * (b.first - a.first));
+      }
+    }
+    std::sort(cuts.begin(), cuts.end());
+    for (size_t i = 0; i + 1 < cuts.size(); i += 2) {
+      const int from = std::max(0, static_cast<int>(std::ceil((cuts[i] - p.box[0]) * sx - 0.5)));
+      const int to = std::min(p.w, static_cast<int>(std::ceil((cuts[i + 1] - p.box[0]) * sx - 0.5)));
+      for (int x = from; x < to; ++x) on[static_cast<size_t>(y) * p.w + x] = 1;
+    }
+  }
+}
+
 bool placeShapeBleed(Ctx& ctx, QPDFPageObjectHelper& ph, double dpi, double widthPt,
-                     const std::string& setBox, bool mirror, const std::vector<Box>* contour = nullptr) {
+                     const std::string& setBox, bool mirror, const std::vector<Box>* contour = nullptr,
+                     const Loops& outline = {}, double lineWidth = 0) {
   PagePixels p;
   std::array<double, 4> seen;
   if (!seenBox(ph, seen) || !pagePixels(ctx, ph, dpi, &seen, false, p)) return false;
@@ -858,7 +898,11 @@ bool placeShapeBleed(Ctx& ctx, QPDFPageObjectHelper& ph, double dpi, double widt
   dpi = w * 72 / (x2 - x1);
   size_t n = static_cast<size_t>(w) * h;
   std::vector<unsigned char> on(n, 0);
-  for (size_t i = 0; i < n; ++i) on[i] = inked(p, i);
+  if (outline.empty()) {
+    for (size_t i = 0; i < n; ++i) on[i] = inked(p, i);
+  } else {
+    fillLoops(outline, p, on);
+  }
   int radius = std::max(1, static_cast<int>(std::lround(widthPt * dpi / 72.0)));
   const int nb[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
   auto spread = [&](const std::vector<unsigned char>& seed, int limit, std::vector<int>& dist, std::vector<int>* from) {
@@ -895,7 +939,7 @@ bool placeShapeBleed(Ctx& ctx, QPDFPageObjectHelper& ph, double dpi, double widt
   std::vector<int> cdist, from(n, -1);
   std::vector<double> dist2 = squaredDistance(on, w, h);
   std::vector<unsigned char> core(on);
-  for (int pass = 0; pass < 2; ++pass) {
+  for (int pass = 0, most = 2 + static_cast<int>(std::ceil(lineWidth / 2 * dpi / 72)); pass < most; ++pass) {
     std::vector<unsigned char> next(core);
     for (size_t i = 0; i < n; ++i) {
       if (!core[i]) continue;
@@ -980,7 +1024,7 @@ double tileExactDpi(QPDFPageObjectHelper& ph, double dpi) {
 
 bool placeWhitePlate(Ctx& ctx, QPDFPageObjectHelper& ph, double dpi,
                      const std::string& spot, const ColorValue& look, double grow, bool whole, bool paper,
-                     const std::vector<Box>* objects = nullptr) {
+                     const std::vector<Box>* objects, double tint, const std::string& step) {
   PagePixels p;
   std::array<double, 4> seen;
   if (!seenBox(ph, seen)) return false;
@@ -1042,44 +1086,13 @@ bool placeWhitePlate(Ctx& ctx, QPDFPageObjectHelper& ph, double dpi,
   sub("/XObject").replaceKey("/KuraWhiteMask", mask);
   sub("/ColorSpace").replaceKey("/KuraWhite", sep);
   sub("/ExtGState").replaceKey("/KuraWhiteGS", ctx.pdf.makeIndirectObject(gs));
-  QPDFObjectHandle root = ctx.pdf.getRoot();
-  QPDFObjectHandle ocp = root.getKey("/OCProperties");
-  if (!ocp.isDictionary()) {
-    ocp = QPDFObjectHandle::parse("<< /OCGs [] /D << /Order [] >> >>");
-    root.replaceKey("/OCProperties", ocp);
-  }
-  QPDFObjectHandle ocg;
-  QPDFObjectHandle ocgs = ocp.getKey("/OCGs");
-  for (int i = 0; ocgs.isArray() && i < ocgs.getArrayNItems(); ++i) {
-    QPDFObjectHandle g = ocgs.getArrayItem(i);
-    if (g.isDictionary() && g.getKey("/Name").isString() && g.getKey("/Name").getUTF8Value() == spot) ocg = g;
-  }
-  if (!ocg.isInitialized()) {
-    ocg = ctx.pdf.makeIndirectObject(QPDFObjectHandle::parse("<< /Type /OCG >>"));
-    ocg.replaceKey("/Name", QPDFObjectHandle::newUnicodeString(spot));
-    if (!ocgs.isArray()) {
-      ocgs = QPDFObjectHandle::newArray();
-      ocp.replaceKey("/OCGs", ocgs);
-    }
-    ocgs.appendItem(ocg);
-    QPDFObjectHandle d = ocp.getKey("/D");
-    if (!d.isDictionary()) {
-      d = QPDFObjectHandle::newDictionary();
-      ocp.replaceKey("/D", d);
-    }
-    QPDFObjectHandle order = d.getKey("/Order");
-    if (!order.isArray()) {
-      order = QPDFObjectHandle::newArray();
-      d.replaceKey("/Order", order);
-    }
-    order.appendItem(ocg);
-  }
+  QPDFObjectHandle ocg = findOrAddLayer(ctx, spot, step);
   sub("/Properties").replaceKey("/KuraWhiteOC", ocg);
   const double x1 = p.box[0], y1 = p.box[1], x2 = p.box[2], y2 = p.box[3];
   std::string c;
   if (!loops.empty()) {
     double sx = (x2 - x1) / w, sy = (y2 - y1) / h;
-    c = "\nq /OC /KuraWhiteOC BDC /KuraWhiteGS gs /KuraWhite cs 1 scn\n";
+    c = "\nq /OC /KuraWhiteOC BDC /KuraWhiteGS gs /KuraWhite cs " + fmtFixed(tint, 4) + " scn\n";
     for (const auto& lp : loops) {
       for (size_t i = 0; i < lp.size(); ++i) {
         c += fmtFixed(x1 + lp[i].first * sx, 2) + " " + fmtFixed(y2 - lp[i].second * sy, 2) + (i ? " l\n" : " m\n");
@@ -1089,7 +1102,7 @@ bool placeWhitePlate(Ctx& ctx, QPDFPageObjectHelper& ph, double dpi,
     c += "f* EMC Q\n";
     res.getKey("/XObject").removeKey("/KuraWhiteMask");
   } else {
-    c = "\nq /OC /KuraWhiteOC BDC /KuraWhiteGS gs /KuraWhite cs 1 scn " + fmtFixed(x2 - x1, 4) +
+    c = "\nq /OC /KuraWhiteOC BDC /KuraWhiteGS gs /KuraWhite cs " + fmtFixed(tint, 4) + " scn " + fmtFixed(x2 - x1, 4) +
         " 0 0 " + fmtFixed(y2 - y1, 4) + " " + fmtFixed(x1, 4) + " " + fmtFixed(y1, 4) +
         " cm /KuraWhiteMask Do EMC Q\n";
   }
@@ -1443,9 +1456,7 @@ void appearanceStream(Ctx& ctx, QPDFObjectHandle w, QPDFObjectHandle acro, int& 
 namespace {
 bool anchorBox(QPDFPageObjectHelper& ph, const std::string& boxName, double out[4]) {
   QPDFObjectHandle b = boxOnPage(ph, boxName.empty() ? "CropBox" : boxName);
-  if (!b.isArray() || b.getArrayNItems() != 4) return false;
-  for (int i = 0; i < 4; ++i) out[i] = numOf(b.getArrayItem(i), 0);
-  return true;
+  return readBox(b, out);
 }
 
 void anchoredOrigin(const double b[4], const std::string& anchor, double x, double y, double w, double h,
@@ -2093,30 +2104,67 @@ double applyTone(const std::vector<std::pair<double, double>>& c, double coverag
 
 
 namespace {
-struct LibColor {
-  std::string name;
-  double lab[3];
-};
+double beFloat(const std::string& t, size_t at) {
+  uint32_t v = 0;
+  for (int i = 0; i < 4; ++i) v = (v << 8) | static_cast<unsigned char>(t[at + i]);
+  float f;
+  std::memcpy(&f, &v, 4);
+  return f;
+}
+
+std::vector<LibColor> readSwatches(const std::string& t) {
+  std::vector<LibColor> out;
+  auto u16 = [&](size_t at) { return (static_cast<unsigned char>(t[at]) << 8) | static_cast<unsigned char>(t[at + 1]); };
+  auto u32 = [&](size_t at) { return (static_cast<size_t>(u16(at)) << 16) | static_cast<size_t>(u16(at + 2)); };
+  for (size_t at = 12; at + 6 <= t.size();) {
+    const int kind = u16(at);
+    const size_t size = u32(at + 2), body = at + 6;
+    if (size > t.size() - body) break;
+    at = body + size;
+    if (kind != 1 || size < 6) continue;
+    const size_t chars = static_cast<size_t>(u16(body)), model = body + 2 + 2 * chars;
+    if (model + 4 > at) continue;
+    LibColor c;
+    std::string raw = "\xfe\xff" + t.substr(body + 2, 2 * chars);
+    while (raw.size() > 3 && raw[raw.size() - 1] == 0 && raw[raw.size() - 2] == 0) raw.resize(raw.size() - 2);
+    c.name = QPDFObjectHandle::newString(raw).getUTF8Value();
+    const std::string m = t.substr(model, 4);
+    const size_t n = m == "CMYK" ? 4 : m == "RGB " || m == "LAB " || m == "Lab " ? 3 : m == "Gray" ? 1 : 0;
+    if (!n || model + 4 + 4 * n > at) continue;
+    for (size_t i = 0; i < n; ++i) {
+      const double v = beFloat(t, model + 4 + 4 * i);
+      if (!std::isfinite(v)) c.look.values.clear();
+      else c.look.values.push_back(v);
+    }
+    if (c.look.values.size() != n) continue;
+    c.look.family = n == 4 ? "/DeviceCMYK" : n == 1 ? "/DeviceGray" : m == "RGB " ? "/DeviceRGB" : "/Lab";
+    if (c.look.family == "/Lab" && c.look.values[0] <= 1) c.look.values[0] *= 100;
+    if (colorValueToLab(c.look, c.lab)) out.push_back(c);
+  }
+  return out;
+}
+}
 
 std::vector<LibColor> loadColorLibrary(const std::string& path) {
   std::vector<LibColor> out;
+  auto add = [&](const std::string& name, double L, double a, double b) { out.push_back({name, {L, a, b}, {"/Lab", {}, {L, a, b}, {}}}); };
   std::ifstream in(path, std::ios::binary);
   if (!in) return out;
   std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (t.compare(0, 4, "ASEF") == 0) return readSwatches(t);
   if (t.find("<") != std::string::npos && (t.find("CxF") != std::string::npos || t.find("ColorCIELab") != std::string::npos)) {
     static const std::regex obj(R"re(<(?:\w+:)?Object\b[^>]*\bName="([^"]+)"[\s\S]*?</(?:\w+:)?Object>)re");
     static const std::regex lab(R"re(<(?:\w+:)?L>\s*([-0-9.]+)\s*</(?:\w+:)?L>\s*<(?:\w+:)?A>\s*([-0-9.]+)\s*</(?:\w+:)?A>\s*<(?:\w+:)?B>\s*([-0-9.]+)\s*</(?:\w+:)?B>)re");
     for (std::sregex_iterator it(t.begin(), t.end(), obj), end; it != end; ++it) {
       std::string body = it->str();
       std::smatch m;
-      if (std::regex_search(body, m, lab)) {
-        out.push_back({(*it)[1].str(), {std::atof(m[1].str().c_str()), std::atof(m[2].str().c_str()), std::atof(m[3].str().c_str())}});
-      }
+      if (std::regex_search(body, m, lab)) add((*it)[1].str(), std::atof(m[1].str().c_str()), std::atof(m[2].str().c_str()), std::atof(m[3].str().c_str()));
     }
     return out;
   }
   std::istringstream is(t);
   std::string line;
+  int inks = 0;
   while (std::getline(is, line)) {
     for (char& c : line) {
       if (c == ';' || c == '\t') c = ',';
@@ -2127,22 +2175,50 @@ std::vector<LibColor> loadColorLibrary(const std::string& path) {
       if (c == ',') {
         f.push_back(cur);
         cur.clear();
-      } else if (c != '\r') {
+      } else if (c != '\r' && c != '"') {
         cur += c;
       }
     }
     f.push_back(cur);
     if (f.size() < 4) continue;
-    char* e = nullptr;
-    double L = std::strtod(f[f.size() - 3].c_str(), &e);
-    if (!e || *e) continue;
+    size_t numbers = 0;
+    std::vector<double> v;
+    while (numbers < 4 && numbers + 1 < f.size()) {
+      const std::string cell = trimmed(f[f.size() - 1 - numbers]);
+      char* e = nullptr;
+      const double x = std::strtod(cell.c_str(), &e);
+      if (cell.empty() || *e) break;
+      v.insert(v.begin(), x);
+      ++numbers;
+    }
+    if (numbers < 3) {
+      const std::string last = lowerAscii(trimmed(f.back()));
+      if (last == "k" || last == "black") inks = 4;
+      if (last == "b" || last == "b*" || last == "blue") inks = 3;
+      continue;
+    }
+    const bool cmyk = numbers == 4 && (inks == 4 || (inks == 0 && std::all_of(v.begin(), v.end(), [](double x) { return x >= 0 && x <= 100; })));
+    if (!cmyk && numbers == 4) v.erase(v.begin());
     std::string name;
-    for (size_t i = 0; i + 3 < f.size(); ++i) name += (i ? "," : "") + f[i];
-    out.push_back({trimmed(name), {L, std::atof(f[f.size() - 2].c_str()), std::atof(f[f.size() - 1].c_str())}});
+    for (size_t i = 0; i + v.size() < f.size(); ++i) name += (i ? "," : "") + f[i];
+    name = trimmed(name);
+    if (!cmyk) {
+      add(name, v[0], v[1], v[2]);
+      continue;
+    }
+    LibColor c;
+    c.name = name;
+    c.look.family = "/DeviceCMYK";
+    for (double x : v) c.look.values.push_back(x / 100);
+    if (colorValueToLab(c.look, c.lab)) out.push_back(c);
   }
   return out;
 }
 
+std::string plainSpotName(const std::string& name) {
+  std::string key = lowerAscii(normalizePantone(validUtf8(name) ? name : cp1252ToUtf8(name)));
+  key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c); }), key.end());
+  return key;
 }
 std::string xmlEscape(const std::string& s) {
   std::string o;
@@ -2514,7 +2590,7 @@ std::vector<std::string> ruleIdsFor(Ctx& ctx, const std::string& checkName) {
   return {it->second.id};
 }
 int placeStamp(const FixupCtx& f, const std::function<QPDFObjectHandle(int, double&, double&)>& make,
-               const std::string& resName, double scale) {
+               const std::string& resName, double scale, bool asSeen) {
   QPDFObjectHandle ocg = f.has("layer") ? findOrAddLayer(f.ctx, f.str("layer"), "") : QPDFObjectHandle();
   int n = 0;
   for (size_t slot = 0; slot < f.pages.size(); ++slot) {
@@ -2524,8 +2600,29 @@ int placeStamp(const FixupCtx& f, const std::function<QPDFObjectHandle(int, doub
     QPDFObjectHandle form = make(pageNo, w, h);
     if (!form.isInitialized()) continue;
     std::vector<QPDFPageObjectHelper> one{f.pages[slot]};
-    n += placeFormOnPages(f.ctx, one, form, w, h, f.num("x"), f.num("y"), f.str("anchor"), boxKey(f.str("relative_to")),
-                          scale, f.num("rotation"), f.str("position") == "back", resName, ocg);
+    double x = f.num("x"), y = f.num("y"), turn = f.num("rotation");
+    std::string anchor = f.str("anchor"), name = resName;
+    if (asSeen) {
+      static const char* const kNames[3][3] = {{"lower_left", "bottom", "lower_right"}, {"left", "center", "right"}, {"upper_left", "top", "upper_right"}};
+      int row = 0, col = 1;
+      for (int i = 0; i < 9; ++i) if (anchor == kNames[i / 3][i % 3]) row = i / 3, col = i % 3;
+      double ax = col - 1, ay = row - 1;
+      QPDFObjectHandle r = f.pages[slot].getAttribute("/Rotate", false);
+      const int quarters = r.isInteger() ? static_cast<int>(((r.getIntValue() % 360) + 360) % 360 / 90) : 0;
+      for (int i = 0; i < quarters; ++i) {
+        std::swap(x, y);
+        x = -x;
+        std::swap(ax, ay);
+        ax = -ax;
+      }
+      turn = std::fmod(turn + 90.0 * quarters, 360.0);
+      anchor = kNames[static_cast<int>(ay) + 1][static_cast<int>(ax) + 1];
+      QPDFObjectHandle xo = f.pages[slot].getAttribute("/Resources", false);
+      xo = xo.isDictionary() ? xo.getKey("/XObject") : xo;
+      for (int i = 2; xo.isDictionary() && xo.hasKey(name); ++i) name = resName + std::to_string(i);
+    }
+    n += placeFormOnPages(f.ctx, one, form, w, h, x, y, anchor, boxKey(f.str("relative_to")), scale, turn,
+                          f.str("position") == "back", name, ocg);
   }
   return n;
 }
@@ -2741,12 +2838,8 @@ bool fixBleedGenerate(const FixupCtx& f) {
     QPDFObjectHandle page = ph.getObjectHandle();
     QPDFObjectHandle tb = boxOnPage(ph, "TrimBox");
     QPDFObjectHandle mb = ph.getAttribute("/MediaBox", true);
-    if (!tb.isArray() || !mb.isArray() || tb.getArrayNItems() != 4) continue;
     double t[4], m[4];
-    for (int i = 0; i < 4; ++i) {
-      t[i] = numOf(tb.getArrayItem(i), 0);
-      m[i] = numOf(mb.getArrayItem(i), 0);
-    }
+    if (!readBox(tb, t) || !readBox(mb, m)) continue;
     double bx1 = t[0] - amt[2], by1 = t[1] - amt[1], bx2 = t[2] + amt[3], by2 = t[3] + amt[0];
     if (placeEdgeBleed(f.ctx, ph, t, amt, 300, mirror)) {
       if (bx1 < m[0] || by1 < m[1] || bx2 > m[2] || by2 > m[3]) {
@@ -2943,10 +3036,20 @@ bool fixTransparencySetBlendSpace(const FixupCtx& f) {
     grp.replaceKey("/CS", csRef);
     ++touched;
   };
-  for (auto& ph : f.pages) {
-    QPDFObjectHandle page = ph.getObjectHandle();
+  bool pageOnly = f.str("groups") == "page";
+  std::vector<bool> transparent;
+  if (pageOnly) transparent = collectGraphicsUse(f.ctx.pdf).pageTransparent;
+  for (size_t slot = 0; slot < f.pages.size(); ++slot) {
+    size_t index = static_cast<size_t>(f.indexOf(slot));
+    if (pageOnly && index < transparent.size() && !transparent[index]) continue;
+    QPDFObjectHandle page = f.pages[slot].getObjectHandle();
     if (add && !page.getKey("/Group").isDictionary()) page.replaceKey("/Group", QPDFObjectHandle::parse("<</S /Transparency /I true>>"));
     set(page.getKey("/Group"));
+  }
+  if (pageOnly) {
+    if (touched) f.note("set the transparency blending colour space of " + std::to_string(touched) + " page(s)");
+    else f.fail("no page needed it");
+    return true;
   }
   std::map<QPDFObjGen, bool> masks;
   for (QPDFObjectHandle g : graphicsStates(f.ctx)) {
@@ -3102,6 +3205,8 @@ bool fixSpotRename(const FixupCtx& f) {
 
 bool fixSpotNormalise(const FixupCtx& f) {
   const std::string& system = f.str("system");
+  std::string suffix = f.str("suffix");
+  for (char& c : suffix) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   std::vector<std::string> all = spotNames(f.ctx.pdf), clean;
   std::map<std::string, std::string> names, first;
   for (const std::string& n : all) clean.push_back(validUtf8(n) ? n : cp1252ToUtf8(n));
@@ -3109,6 +3214,13 @@ bool fixSpotNormalise(const FixupCtx& f) {
   for (size_t i = 0; i < all.size(); ++i) {
     std::string n = pantone.count(clean[i]) ? pantone[clean[i]] : clean[i];
     if (system == "any" || system == "hks") n = normalizeHks(n);
+    const PantoneName p = pantoneParts(n);
+    static const std::set<std::string> papers = {"C", "U", "M", "CP", "UP", "XGC", "EC", "PC"};
+    const bool hks = n.compare(0, 4, "HKS ") == 0;
+    if (hks && suffix.size() == 1 && std::strchr("KNEZ", suffix[0]) && system != "pantone") n = n.substr(0, n.rfind(' ') + 1) + suffix;
+    if (!p.core.empty() && papers.count(suffix) && p.suffix != "TPX" && p.suffix != "TCX" && p.suffix != "TPG" && system != "hks" && system != "others") {
+      n = "PANTONE " + p.core + " " + suffix;
+    }
     if (system == "any" || (system == "others" && pantoneParts(n).core.empty() && normalizeHks(n) == n)) {
       std::string key = lowerAscii(n);
       key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c); }), key.end());
@@ -3371,6 +3483,7 @@ bool fixInkWhitePlate(const FixupCtx& f) {
     look.values = {0, 0, 0, 0.2};
   }
   bool whole = f.str("mode") == "background";
+  const double tint = f.has("tint") ? std::clamp(f.num("tint") / 100, 0.0, 1.0) : 1;
   std::map<int, std::vector<Box>> boxes;
   bool select = !whole && f.has("objects");
   if (select && !objectBoxesByRules(f.ctx, ruleIdsFor(f.ctx, f.str("objects")), boxes)) {
@@ -3382,7 +3495,7 @@ bool fixInkWhitePlate(const FixupCtx& f) {
     const std::vector<Box> none;
     auto it = boxes.find(f.indexOf(slot) + 1);
     const std::vector<Box>* keep = select ? (it == boxes.end() ? &none : &it->second) : nullptr;
-    if (placeWhitePlate(f.ctx, f.pages[slot], 300, spot, look, f.num("grow"), whole, f.flag("white_areas"), keep)) ++n;
+    if (placeWhitePlate(f.ctx, f.pages[slot], 300, spot, look, f.num("grow"), whole, f.flag("white_areas"), keep, tint, f.str("processing_step"))) ++n;
   }
   if (n) f.note("created a \"" + spot + "\" underprint plate on " + std::to_string(n) + " page(s)");
   return true;
@@ -3392,6 +3505,17 @@ bool fixBleedAroundShape(const FixupCtx& f) {
   double width = f.num("amount");
   double dpi = f.num("resolution") >= 72 ? f.num("resolution") : 300;
   if (width <= 0) return true;
+  if (f.has("outline")) {
+    const Loops outline = parseLoops(f.str("outline"));
+    int n = 0;
+    for (size_t slot = 0; !outline.empty() && slot < f.pages.size(); ++slot) {
+      if (pageWanted(f.str("pages"), f.indexOf(slot) + 1, f.pageCount) &&
+          placeShapeBleed(f.ctx, f.pages[slot], dpi, width, "missing", false, nullptr, outline, f.num("line_width"))) ++n;
+    }
+    if (n) f.note("generated " + fmtFixed(width, 2) + " pt bleed around the outline on " + std::to_string(n) + " page(s)");
+    else f.fail("there is nothing inside the outline");
+    return true;
+  }
   std::map<int, std::vector<Box>> boxes;
   bool select = f.has("die_line_check");
   if (select && !objectBoxesByRules(f.ctx, ruleIdsFor(f.ctx, f.str("die_line_check")), boxes)) {
@@ -4976,6 +5100,11 @@ bool flattenOverprintOf(const FixupCtx& f, size_t slot) {
 
 bool fixTransparencyFlatten(const FixupCtx& f) {
   auto dpi = [&](const char* name, double otherwise) { return f.num(name) >= 36 ? std::min(f.num(name), 2400.0) : otherwise; };
+  f.ctx.flattenPacking = {f.str("compression"), f.has("quality") ? std::clamp(static_cast<int>(f.num("quality")), 1, 100) : 92};
+  struct Unpacked {
+    Ctx& ctx;
+    ~Unpacked() { ctx.flattenPacking = {}; }
+  } unpacked{f.ctx};
   FlattenHow how;
   how.lineDpi = dpi("raster_resolution", 300);
   how.gradientDpi = std::min(how.lineDpi, dpi("gradient_resolution", how.lineDpi));

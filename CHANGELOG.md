@@ -16,9 +16,15 @@ All notable changes to this project are documented here. The format follows
   machine checks instead of always replacing it with a generated one.
 - A title kept only in the XMP metadata, as in PDF 2.0 files, is carried over
   instead of becoming "Untitled document".
+- Recognized text keeps its letters: a ToUnicode range that starts at U+0000,
+  as in the hidden text layers most OCR programs write, lost all of its codes
+  to U+FFFD; now only the first one goes.
 
 ### Added
 
+- Press fixes: color curves, snapping near colors to a set, thin fills as
+  lines, process colors as DeviceN, hems, punch holes, color bars and ink
+  names placed on the page as it is seen.
 - Web converter: colour conversion to CMYK, grayscale or sRGB, a plain-PDF
   target with a PDF version choice, and a document language for PDF/UA.
 - Web preflight: a Colour group (grey, sRGB, spot colours to CMYK, ink limits,

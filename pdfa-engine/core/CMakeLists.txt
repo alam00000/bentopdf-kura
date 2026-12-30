@@ -36,6 +36,7 @@ add_library(pdfa_core STATIC
   src/check_registry.cpp
   src/profile_fixups.cpp
   src/profile_fixups_more.cpp
+  src/press_fixups.cpp
   src/image_fixups.cpp
   src/xmpedit.cpp
   src/profile_scan.cpp

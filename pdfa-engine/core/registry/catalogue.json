@@ -8493,6 +8493,21 @@
           "description": "Check that selects the cutting contour."
         },
         {
+          "name": "outline",
+          "type": "text",
+          "description": "The contour itself in page units, in place of a check: x y x y ..., several loops separated by semicolons."
+        },
+        {
+          "name": "line_width",
+          "type": "length",
+          "description": "Width of the line on the outline, which is not spread."
+        },
+        {
+          "name": "pages",
+          "type": "text",
+          "default": "all"
+        },
+        {
           "name": "only_where",
           "type": "list",
           "default_reason": "Empty: every page.",
@@ -9657,6 +9672,17 @@
           "name": "objects",
           "type": "text",
           "description": "Check that selects objects to underlay."
+        },
+        {
+          "name": "tint",
+          "type": "percent",
+          "default": 100,
+          "description": "How much of the ink is printed."
+        },
+        {
+          "name": "processing_step",
+          "type": "text",
+          "description": "Marks the layer as a processing step, such as White or Varnish."
         }
       ],
       "standards": [
@@ -9936,6 +9962,16 @@
           "default": true,
           "default_reason": "Every trimmed job needs them.",
           "description": "Lines at the corners of the trimmed page."
+        },
+        {
+          "name": "style",
+          "type": "enum",
+          "enum": [
+            "single",
+            "double"
+          ],
+          "default": "single",
+          "description": "double draws the corners of the trim and of the bleed as two lines each, and crosses instead of the registration targets."
         },
         {
           "name": "bleed_marks",
@@ -10973,6 +11009,12 @@
           ],
           "default": "any",
           "description": "others leaves Pantone and HKS colours alone."
+        },
+        {
+          "name": "suffix",
+          "type": "text",
+          "description": "One suffix for all names, such as C or U; for HKS colours K, N, E or Z.",
+          "default_reason": "Empty: a common suffix stays."
         }
       ],
       "standards": [
@@ -11172,6 +11214,24 @@
           "description": "Off: overprinting objects are worked into what lies under them as well."
         },
         {
+          "name": "compression",
+          "type": "enum",
+          "enum": [
+            "automatic",
+            "zip",
+            "jpeg",
+            "jpeg2000"
+          ],
+          "default": "automatic",
+          "description": "How the pictures made by flattening are stored; those with spot colours are always zip. automatic uses JPEG for large pictures of photos and zip for all others."
+        },
+        {
+          "name": "quality",
+          "type": "number",
+          "default": 92,
+          "description": "Of JPEG and JPEG 2000, 1 to 100; JPEG 2000 at 100 loses nothing."
+        },
+        {
           "name": "only_where",
           "type": "list",
           "default_reason": "Empty: every page.",
@@ -11230,6 +11290,16 @@
           ],
           "default": "always",
           "description": "missing leaves groups alone that name a blending space already."
+        },
+        {
+          "name": "groups",
+          "type": "enum",
+          "enum": [
+            "all",
+            "page"
+          ],
+          "default": "all",
+          "description": "page leaves the groups inside pages alone, and pages without transparency as they are."
         },
         {
           "name": "add_page_groups",
@@ -11668,6 +11738,15 @@
           "type": "text",
           "required": true,
           "description": "One screen per ink, separated by semicolons: name, lines per inch, angle, shape. Example: Cyan 150 15 round; Default 150 45 round."
+        },
+        {
+          "name": "origin_x",
+          "type": "length",
+          "description": "Where the screens begin, from the page's origin (PDF 2.0)."
+        },
+        {
+          "name": "origin_y",
+          "type": "length"
         },
         {
           "name": "only_where",
@@ -12264,14 +12343,17 @@
         {
           "name": "match",
           "type": "text",
-          "required": true,
-          "description": "Name or regular expression."
+          "description": "Name or regular expression; empty: every spot colour."
         },
         {
           "name": "look",
           "type": "text",
-          "required": true,
-          "description": "Such as cmyk 0 60 100 0."
+          "description": "Such as cmyk 0 60 100 0; not needed with a library."
+        },
+        {
+          "name": "library",
+          "type": "text",
+          "description": "Swatch library (.ase, CxF or CSV with Lab or CMYK values); colours are found by name."
         }
       ],
       "standards": [
@@ -12376,6 +12458,464 @@
       ],
       "standards": [
         "ISO 19005-2 6.2.11.8"
+      ]
+    },
+    {
+      "id": "color.curves",
+      "group": "color",
+      "title": "Change tones by curves",
+      "description": "Changes the tones of colours, images and shadings channel by channel. A colour keeps its colour space, and channels without a curve keep their numbers.",
+      "params": [
+        {
+          "name": "curves",
+          "type": "list",
+          "description": "One curve per entry: channel = in:out in:out, in percent. Channels: gray, red, green, blue, rgb, cyan, magenta, yellow, black, cmyk, lightness, a, b, spots, or spot and a name. Example: cyan = 0:0 50:42 100:100.",
+          "required": true
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ],
+      "notes": "The numbers are those of the channel: more of an ink is higher, and so is more light. A curve for all channels of a kind comes after the one of the channel."
+    },
+    {
+      "id": "color.snap",
+      "group": "color",
+      "title": "Move colours to a set",
+      "description": "Replaces every colour that lies close to one of a set by the nearest colour of the set. Colours of the set and their tints stay as they are, and so do spot colours.",
+      "params": [
+        {
+          "name": "to",
+          "type": "list",
+          "description": "Colours such as cmyk 0 0 0 100, or spot NAME = cmyk 0 60 100 0.",
+          "required": true
+        },
+        {
+          "name": "max_delta_e",
+          "type": "number",
+          "default": 2,
+          "default_reason": "Two is hardly seen side by side.",
+          "description": "Largest colour difference (CIEDE2000)."
+        },
+        {
+          "name": "tints",
+          "type": "bool",
+          "default": true,
+          "description": "Tints of the set may be used as well."
+        },
+        {
+          "name": "images",
+          "type": "bool",
+          "default": false,
+          "default_reason": "Photographs would be posterized.",
+          "description": "Colours in images are moved too."
+        },
+        {
+          "name": "objects",
+          "type": "enum",
+          "enum": [
+            "all",
+            "text",
+            "vector"
+          ],
+          "default": "all"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO/CIE 11664-6"
+      ]
+    },
+    {
+      "id": "color.line_as_fill",
+      "group": "color",
+      "title": "Use one colour for fill and line",
+      "description": "Gives the line of an object the colour of its fill, or the fill that of the line.",
+      "params": [
+        {
+          "name": "take",
+          "type": "enum",
+          "enum": [
+            "fill",
+            "line"
+          ],
+          "default": "fill",
+          "description": "Which of the two colours stays."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "color.process_to_devicen",
+      "group": "color",
+      "title": "Write process colours as single inks",
+      "description": "Writes process colours as DeviceN colours of cyan, magenta, yellow and black. The plates stay the same.",
+      "params": [
+        {
+          "name": "gray",
+          "type": "bool",
+          "default": true,
+          "description": "Gray becomes the ink black."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "ISO 32000-1 8.6.6.5"
+      ]
+    },
+    {
+      "id": "page.add_hems",
+      "group": "page",
+      "title": "Add hems",
+      "description": "Mirrors the page across the edges of the trim box, corners included, for hems and pockets that are folded over. The bleed box takes the new edge and the page grows where there is no room.",
+      "params": [
+        {
+          "name": "amount",
+          "type": "length",
+          "default": "30mm",
+          "default_reason": "A usual hem for banners.",
+          "description": "Width of the hem."
+        },
+        {
+          "name": "top",
+          "type": "length",
+          "description": "Width at the top, where it differs from the amount."
+        },
+        {
+          "name": "bottom",
+          "type": "length",
+          "description": "Width at the bottom, where it differs from the amount."
+        },
+        {
+          "name": "left",
+          "type": "length",
+          "description": "Width at the left side, where it differs from the amount."
+        },
+        {
+          "name": "right",
+          "type": "length",
+          "description": "Width at the right side, where it differs from the amount."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ],
+      "notes": "What lay outside the trim box is covered by the hem. Nothing is drawn into pixels."
+    },
+    {
+      "id": "place.holes",
+      "group": "place",
+      "title": "Mark holes along the edges",
+      "description": "Draws marks for eyelets or punching along the sides of a page box, at even distances.",
+      "params": [
+        {
+          "name": "sides",
+          "type": "text",
+          "default": "all",
+          "description": "all, or a list of top, bottom, left and right."
+        },
+        {
+          "name": "style",
+          "type": "enum",
+          "enum": [
+            "target",
+            "ring",
+            "dot",
+            "cross"
+          ],
+          "default": "target"
+        },
+        {
+          "name": "diameter",
+          "type": "length",
+          "default": "10mm",
+          "default_reason": "Inner width of a common eyelet."
+        },
+        {
+          "name": "inset",
+          "type": "length",
+          "default": "15mm",
+          "description": "Distance of the centre from the edge."
+        },
+        {
+          "name": "from_corner",
+          "type": "length",
+          "description": "Distance of the first hole from the corner; empty: the same as the inset."
+        },
+        {
+          "name": "spacing",
+          "type": "length",
+          "default": "300mm",
+          "description": "Largest distance between two holes; they are spread evenly."
+        },
+        {
+          "name": "count",
+          "type": "count",
+          "description": "Number of holes on each side, in place of the distance."
+        },
+        {
+          "name": "line_width",
+          "type": "length",
+          "default": "0.5pt"
+        },
+        {
+          "name": "color",
+          "type": "text",
+          "default": "cmyk 0 0 0 100"
+        },
+        {
+          "name": "spot",
+          "type": "text",
+          "description": "Paint with this spot colour; the colour then describes how it looks."
+        },
+        {
+          "name": "relative_to",
+          "type": "enum",
+          "enum": [
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "trim"
+        },
+        {
+          "name": "layer",
+          "type": "text"
+        },
+        {
+          "name": "processing_step",
+          "type": "text",
+          "description": "Marks the layer as a processing step, such as Punching or Drilling."
+        },
+        {
+          "name": "pages",
+          "type": "text",
+          "default": "all"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "place.colour_bar",
+      "group": "place",
+      "title": "Place a colour bar",
+      "description": "Draws patches of every ink used on the page and of their overprints at a chosen place and size.",
+      "params": [
+        {
+          "name": "width",
+          "type": "length",
+          "default": "100mm"
+        },
+        {
+          "name": "height",
+          "type": "length",
+          "default": "5mm"
+        },
+        {
+          "name": "tints",
+          "type": "bool",
+          "default": true,
+          "description": "Halftones and a gray balance patch as well."
+        },
+        {
+          "name": "x",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "y",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "anchor",
+          "type": "enum",
+          "enum": [
+            "lower_left",
+            "lower_right",
+            "upper_left",
+            "upper_right",
+            "center",
+            "left",
+            "right",
+            "top",
+            "bottom"
+          ],
+          "default": "center"
+        },
+        {
+          "name": "relative_to",
+          "type": "enum",
+          "enum": [
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "crop"
+        },
+        {
+          "name": "rotation",
+          "type": "angle",
+          "default": 0
+        },
+        {
+          "name": "layer",
+          "type": "text"
+        },
+        {
+          "name": "position",
+          "type": "enum",
+          "enum": [
+            "front",
+            "back"
+          ],
+          "default": "front"
+        },
+        {
+          "name": "pages",
+          "type": "text",
+          "default": "all"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
+      "id": "place.ink_names",
+      "group": "place",
+      "title": "Place the names of the inks",
+      "description": "Writes the name of every ink used on the page, each in its own ink.",
+      "params": [
+        {
+          "name": "size",
+          "type": "length",
+          "default": "6pt"
+        },
+        {
+          "name": "stacked",
+          "type": "bool",
+          "default": false,
+          "description": "One name under the other."
+        },
+        {
+          "name": "x",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "y",
+          "type": "length",
+          "default": "0mm"
+        },
+        {
+          "name": "anchor",
+          "type": "enum",
+          "enum": [
+            "lower_left",
+            "lower_right",
+            "upper_left",
+            "upper_right",
+            "center",
+            "left",
+            "right",
+            "top",
+            "bottom"
+          ],
+          "default": "center"
+        },
+        {
+          "name": "relative_to",
+          "type": "enum",
+          "enum": [
+            "media",
+            "crop",
+            "bleed",
+            "trim",
+            "art"
+          ],
+          "default": "crop"
+        },
+        {
+          "name": "rotation",
+          "type": "angle",
+          "default": 0
+        },
+        {
+          "name": "layer",
+          "type": "text"
+        },
+        {
+          "name": "position",
+          "type": "enum",
+          "enum": [
+            "front",
+            "back"
+          ],
+          "default": "front"
+        },
+        {
+          "name": "pages",
+          "type": "text",
+          "default": "all"
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
+        }
+      ],
+      "standards": [
+        "Kura"
       ]
     }
   ],

@@ -694,6 +694,9 @@ static const ParamDef kParams_f_bleed_around_shape[] = {
     {"amount", "length", "3mm", true, false, ""},
     {"resolution", "resolution", "300ppi", true, false, ""},
     {"die_line_check", "text", "", false, false, ""},
+    {"outline", "text", "", false, false, ""},
+    {"line_width", "length", "", false, false, ""},
+    {"pages", "text", "all", true, false, ""},
     {"only_where", "list", "", false, false, ""},
 };
 
@@ -900,6 +903,8 @@ static const ParamDef kParams_f_ink_white_plate[] = {
     {"grow", "length", "", false, false, ""},
     {"white_areas", "bool", "false", true, false, ""},
     {"objects", "text", "", false, false, ""},
+    {"tint", "percent", "100", true, false, ""},
+    {"processing_step", "text", "", false, false, ""},
 };
 
 static const ParamDef kParams_f_layer_add_view[] = {
@@ -949,6 +954,7 @@ static const ParamDef kParams_f_output_intent_set[] = {
 
 static const ParamDef kParams_f_page_add_marks[] = {
     {"trim_marks", "bool", "true", true, false, ""},
+    {"style", "enum", "single", true, false, "single|double"},
     {"bleed_marks", "bool", "false", true, false, ""},
     {"registration", "bool", "true", true, false, ""},
     {"colour_bars", "bool", "false", true, false, ""},
@@ -1119,6 +1125,7 @@ static const ParamDef kParams_f_spot_merge_names[] = {
 
 static const ParamDef kParams_f_spot_normalise_names[] = {
     {"system", "enum", "any", true, false, "any|pantone|hks|others"},
+    {"suffix", "text", "", false, false, ""},
 };
 
 static const ParamDef kParams_f_spot_registration_to_black[] = {
@@ -1151,6 +1158,8 @@ static const ParamDef kParams_f_transparency_flatten[] = {
     {"strokes_to_outlines", "bool", "false", true, false, ""},
     {"text_to_outlines", "bool", "false", true, false, ""},
     {"keep_overprint", "bool", "true", true, false, ""},
+    {"compression", "enum", "automatic", true, false, "automatic|zip|jpeg|jpeg2000"},
+    {"quality", "number", "92", true, false, ""},
     {"only_where", "list", "", false, false, ""},
 };
 
@@ -1161,6 +1170,7 @@ static const ParamDef kParams_f_transparency_remove_unneeded_groups[] = {
 static const ParamDef kParams_f_transparency_set_blend_space[] = {
     {"space", "enum", "output_intent", true, false, "output_intent|CMYK|sRGB|Gray|DeviceCMYK|DeviceRGB|DeviceGray"},
     {"when", "enum", "always", true, false, "always|missing"},
+    {"groups", "enum", "all", true, false, "all|page"},
     {"add_page_groups", "bool", "true", true, false, ""},
     {"only_where", "list", "", false, false, ""},
 };
@@ -1224,6 +1234,8 @@ static const ParamDef kParams_f_ink_apply_transfer_curves[] = {
 
 static const ParamDef kParams_f_ink_set_halftone[] = {
     {"screens", "text", "", false, true, ""},
+    {"origin_x", "length", "", false, false, ""},
+    {"origin_y", "length", "", false, false, ""},
     {"only_where", "list", "", false, false, ""},
 };
 
@@ -1325,8 +1337,9 @@ static const ParamDef kParams_f_page_size_box[] = {
 };
 
 static const ParamDef kParams_f_spot_set_look[] = {
-    {"match", "text", "", false, true, ""},
-    {"look", "text", "", false, true, ""},
+    {"match", "text", "", false, false, ""},
+    {"look", "text", "", false, false, ""},
+    {"library", "text", "", false, false, ""},
 };
 
 static const ParamDef kParams_f_spot_to_process[] = {
@@ -1347,6 +1360,86 @@ static const ParamDef kParams_f_structure_set_type[] = {
 static const ParamDef kParams_f_text_remove_missing_glyphs[] = {
     {"only_empty", "bool", "true", true, false, ""},
     {"unnamed_codes", "bool", "false", true, false, ""},
+};
+
+static const ParamDef kParams_f_color_curves[] = {
+    {"curves", "list", "", false, true, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_color_snap[] = {
+    {"to", "list", "", false, true, ""},
+    {"max_delta_e", "number", "2", true, false, ""},
+    {"tints", "bool", "true", true, false, ""},
+    {"images", "bool", "false", true, false, ""},
+    {"objects", "enum", "all", true, false, "all|text|vector"},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_color_line_as_fill[] = {
+    {"take", "enum", "fill", true, false, "fill|line"},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_color_process_to_devicen[] = {
+    {"gray", "bool", "true", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_page_add_hems[] = {
+    {"amount", "length", "30mm", true, false, ""},
+    {"top", "length", "", false, false, ""},
+    {"bottom", "length", "", false, false, ""},
+    {"left", "length", "", false, false, ""},
+    {"right", "length", "", false, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_place_holes[] = {
+    {"sides", "text", "all", true, false, ""},
+    {"style", "enum", "target", true, false, "target|ring|dot|cross"},
+    {"diameter", "length", "10mm", true, false, ""},
+    {"inset", "length", "15mm", true, false, ""},
+    {"from_corner", "length", "", false, false, ""},
+    {"spacing", "length", "300mm", true, false, ""},
+    {"count", "count", "", false, false, ""},
+    {"line_width", "length", "0.5pt", true, false, ""},
+    {"color", "text", "cmyk 0 0 0 100", true, false, ""},
+    {"spot", "text", "", false, false, ""},
+    {"relative_to", "enum", "trim", true, false, "media|crop|bleed|trim|art"},
+    {"layer", "text", "", false, false, ""},
+    {"processing_step", "text", "", false, false, ""},
+    {"pages", "text", "all", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_place_colour_bar[] = {
+    {"width", "length", "100mm", true, false, ""},
+    {"height", "length", "5mm", true, false, ""},
+    {"tints", "bool", "true", true, false, ""},
+    {"x", "length", "0mm", true, false, ""},
+    {"y", "length", "0mm", true, false, ""},
+    {"anchor", "enum", "center", true, false, "lower_left|lower_right|upper_left|upper_right|center|left|right|top|bottom"},
+    {"relative_to", "enum", "crop", true, false, "media|crop|bleed|trim|art"},
+    {"rotation", "angle", "0", true, false, ""},
+    {"layer", "text", "", false, false, ""},
+    {"position", "enum", "front", true, false, "front|back"},
+    {"pages", "text", "all", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
+};
+
+static const ParamDef kParams_f_place_ink_names[] = {
+    {"size", "length", "6pt", true, false, ""},
+    {"stacked", "bool", "false", true, false, ""},
+    {"x", "length", "0mm", true, false, ""},
+    {"y", "length", "0mm", true, false, ""},
+    {"anchor", "enum", "center", true, false, "lower_left|lower_right|upper_left|upper_right|center|left|right|top|bottom"},
+    {"relative_to", "enum", "crop", true, false, "media|crop|bleed|trim|art"},
+    {"rotation", "angle", "0", true, false, ""},
+    {"layer", "text", "", false, false, ""},
+    {"position", "enum", "front", true, false, "front|back"},
+    {"pages", "text", "all", true, false, ""},
+    {"only_where", "list", "", false, false, ""},
 };
 
 static const CheckDef kChecks[] = {
@@ -1631,7 +1724,7 @@ static const CheckDef kChecks[] = {
 
 static const FixDef kFixes[] = {
     {"annotation.handle", "annotation", "Handle annotations", kParams_f_annotation_handle, 4},
-    {"bleed.around_shape", "bleed", "Bleed around a die line", kParams_f_bleed_around_shape, 4},
+    {"bleed.around_shape", "bleed", "Bleed around a die line", kParams_f_bleed_around_shape, 7},
     {"bleed.generate", "bleed", "Generate bleed", kParams_f_bleed_generate, 7},
     {"color.convert", "color", "Convert colours", kParams_f_color_convert, 14},
     {"color.embed_measurements", "color", "Embed spot colour measurements", kParams_f_color_embed_measurements, 1},
@@ -1668,7 +1761,7 @@ static const FixDef kFixes[] = {
     {"ink.knockout_white", "ink", "Knock out white", kParams_f_ink_knockout_white, 2},
     {"ink.min_line_width", "ink", "Thicken hairlines", kParams_f_ink_min_line_width, 6},
     {"ink.overprint_black", "ink", "Overprint solid black", kParams_f_ink_overprint_black, 2},
-    {"ink.white_plate", "ink", "Create a white plate", kParams_f_ink_white_plate, 6},
+    {"ink.white_plate", "ink", "Create a white plate", kParams_f_ink_white_plate, 8},
     {"layer.add_view", "layer", "Add a layer view", kParams_f_layer_add_view, 4},
     {"layer.flatten", "layer", "Flatten layers", kParams_f_layer_flatten, 1},
     {"layer.move_objects", "layer", "Move objects to a layer", kParams_f_layer_move_objects, 3},
@@ -1679,7 +1772,7 @@ static const FixDef kFixes[] = {
     {"outline.repair", "structure", "Repair bookmarks", nullptr, 0},
     {"output_intent.remove_profile", "output_intent", "Remove output profile", nullptr, 0},
     {"output_intent.set", "output_intent", "Set output intent", kParams_f_output_intent_set, 6},
-    {"page.add_marks", "page", "Add printer's marks", kParams_f_page_add_marks, 11},
+    {"page.add_marks", "page", "Add printer's marks", kParams_f_page_add_marks, 12},
     {"page.crop_to", "page", "Crop to content", kParams_f_page_crop_to, 4},
     {"page.mirror", "page", "Mirror pages", kParams_f_page_mirror, 2},
     {"page.move_origin", "page", "Move media box to origin", kParams_f_page_move_origin, 1},
@@ -1696,7 +1789,7 @@ static const FixDef kFixes[] = {
     {"place.rectangle", "place", "Place rectangle", kParams_f_place_rectangle, 13},
     {"place.text", "place", "Place text", kParams_f_place_text, 13},
     {"spot.merge_names", "spot", "Merge spot colours that look the same", kParams_f_spot_merge_names, 1},
-    {"spot.normalise_names", "spot", "Normalise spot names", kParams_f_spot_normalise_names, 1},
+    {"spot.normalise_names", "spot", "Normalise spot names", kParams_f_spot_normalise_names, 2},
     {"spot.registration_to_black", "spot", "Registration to black", kParams_f_spot_registration_to_black, 1},
     {"spot.rename", "spot", "Rename spot colours", kParams_f_spot_rename, 2},
     {"spot.unify_definitions", "spot", "Unify spot definitions", kParams_f_spot_unify_definitions, 1},
@@ -1706,9 +1799,9 @@ static const FixDef kFixes[] = {
     {"text.add_invisible_copy", "text", "Add searchable text layer", kParams_f_text_add_invisible_copy, 1},
     {"text.set_render_mode", "text", "Set text render mode", kParams_f_text_set_render_mode, 2},
     {"ink.flatten_overprint", "ink", "Flatten overprint", nullptr, 0},
-    {"transparency.flatten", "transparency", "Flatten transparency", kParams_f_transparency_flatten, 8},
+    {"transparency.flatten", "transparency", "Flatten transparency", kParams_f_transparency_flatten, 10},
     {"transparency.remove_unneeded_groups", "transparency", "Remove unneeded transparency groups", kParams_f_transparency_remove_unneeded_groups, 1},
-    {"transparency.set_blend_space", "transparency", "Set page blending space", kParams_f_transparency_set_blend_space, 4},
+    {"transparency.set_blend_space", "transparency", "Set page blending space", kParams_f_transparency_set_blend_space, 5},
     {"attachment.repair", "attachment", "Complete embedded file entries", kParams_f_attachment_repair, 1},
     {"bleed.scale_pages", "bleed", "Bleed by enlarging pages", kParams_f_bleed_scale_pages, 3},
     {"content.send_to_back", "content", "Send objects to back", kParams_f_content_send_to_back, 2},
@@ -1727,7 +1820,7 @@ static const FixDef kFixes[] = {
     {"image.repair_jpeg2000", "image", "Repair JPEG 2000 colour descriptions", nullptr, 0},
     {"image.soft_mask_to_mask", "image", "Soft masks to plain masks", nullptr, 0},
     {"ink.apply_transfer_curves", "ink", "Apply transfer curves", kParams_f_ink_apply_transfer_curves, 1},
-    {"ink.set_halftone", "ink", "Set screens", kParams_f_ink_set_halftone, 2},
+    {"ink.set_halftone", "ink", "Set screens", kParams_f_ink_set_halftone, 4},
     {"layer.remove", "layer", "Remove layers", kParams_f_layer_remove, 2},
     {"layer.repair", "layer", "Repair layer settings", nullptr, 0},
     {"link.describe", "structure", "Describe links", kParams_f_link_describe, 1},
@@ -1744,11 +1837,19 @@ static const FixDef kFixes[] = {
     {"page.scale_content", "page", "Scale page content", kParams_f_page_scale_content, 3},
     {"page.set_user_unit", "page", "Set page scaling", kParams_f_page_set_user_unit, 3},
     {"page.size_box", "page", "Set a page box", kParams_f_page_size_box, 11},
-    {"spot.set_look", "spot", "Set how a spot colour looks", kParams_f_spot_set_look, 2},
+    {"spot.set_look", "spot", "Set how a spot colour looks", kParams_f_spot_set_look, 3},
     {"spot.to_process", "spot", "Spot colours to process", kParams_f_spot_to_process, 3},
     {"structure.repair", "structure", "Repair tags", kParams_f_structure_repair, 1},
     {"structure.set_type", "structure", "Change tag type", kParams_f_structure_set_type, 2},
     {"text.remove_missing_glyphs", "text", "Remove missing characters", kParams_f_text_remove_missing_glyphs, 2},
+    {"color.curves", "color", "Change tones by curves", kParams_f_color_curves, 2},
+    {"color.snap", "color", "Move colours to a set", kParams_f_color_snap, 6},
+    {"color.line_as_fill", "color", "Use one colour for fill and line", kParams_f_color_line_as_fill, 2},
+    {"color.process_to_devicen", "color", "Write process colours as single inks", kParams_f_color_process_to_devicen, 2},
+    {"page.add_hems", "page", "Add hems", kParams_f_page_add_hems, 6},
+    {"place.holes", "place", "Mark holes along the edges", kParams_f_place_holes, 15},
+    {"place.colour_bar", "place", "Place a colour bar", kParams_f_place_colour_bar, 12},
+    {"place.ink_names", "place", "Place the names of the inks", kParams_f_place_ink_names, 11},
 };
 
 static const OutputCodeDef kOutputCodes[] = {

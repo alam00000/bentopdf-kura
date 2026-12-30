@@ -112,6 +112,31 @@ void corners(MarkPen& p, const Sheet& s, const double b[4], double length) {
   }
 }
 
+void doubles(MarkPen& p, const Sheet& s, const double start[4], double apart, bool centres) {
+  double second[4];
+  for (int i = 0; i < 4; ++i) {
+    double bleed = std::fabs(s.bleed[i] - s.trim[i]);
+    second[i] = s.trim[i] + (i < 2 ? -1 : 1) * (bleed > 0 ? bleed : apart);
+  }
+  Sheet from = s;
+  from.first = 0;
+  for (int i = 0; i < 4; ++i) from.bleed[i] = s.trim[i] + (i < 2 ? -1 : 1) * std::max(start[i], std::fabs(second[i] - s.trim[i]));
+  corners(p, from, s.trim, s.length);
+  corners(p, from, second, s.length);
+  if (!centres) return;
+  double midX = (s.trim[0] + s.trim[2]) / 2, midY = (s.trim[1] + s.trim[3]) / 2, half = s.length / 2;
+  for (int side = 0; side < 4; ++side) {
+    double d = side < 2 ? -1 : 1, near = from.bleed[side], far = near + d * s.length, bar = near + d * half;
+    if (side % 2) {
+      p.line(midX, near, midX, far);
+      p.line(midX - s.length, bar, midX + s.length, bar);
+    } else {
+      p.line(near, midY, far, midY);
+      p.line(bar, midY - s.length, bar, midY + s.length);
+    }
+  }
+}
+
 std::vector<std::string> barCells(MarkPen& p, const std::vector<SpotInk>& spots, bool tints) {
   std::vector<std::string> c;
   if (!tints) {
@@ -187,12 +212,20 @@ bool fixPageAddMarks(const FixupCtx& f) {
     MarkPen p;
     p.spaces.replaceKey("/Reg", reg);
     p.text = "/Artifact << /Type /Page >> BDC\nq /Reg CS 1 SCN /Reg cs 1 scn " + fmtFixed(s.width, 4) + " w 0 J [] 0 d\n";
-    if (trimMarks) corners(p, s, s.trim, s.length);
+    const bool twice = f.str("style") == "double";
+    if (twice) {
+      double apart = s.first > 0 ? s.first : 72 / 25.4 * 3 / unit;
+      for (int i = 0; i < 4; ++i) out[i] = std::max(out[i], std::fabs(s.bleed[i] - s.trim[i]) > 0 ? 0.0 : apart);
+      if (trimMarks) doubles(p, s, out, apart, targets);
+      if (trimMarks && targets) radius = s.length;
+    } else if (trimMarks) {
+      corners(p, s, s.trim, s.length);
+    }
     bool bleeds = false;
     for (int i = 0; i < 4; ++i) bleeds = bleeds || std::fabs(s.bleed[i] - s.trim[i]) > 0.5 / unit;
-    if (bleedMarks && bleeds) corners(p, s, s.bleed, s.length * 0.6);
+    if (bleedMarks && bleeds && !(twice && trimMarks)) corners(p, s, s.bleed, s.length * 0.6);
     double midX = (s.trim[0] + s.trim[2]) / 2, midY = (s.trim[1] + s.trim[3]) / 2;
-    if (targets) {
+    if (targets && !(twice && trimMarks)) {
       p.target(midX, s.trim[1] - out[1] - radius, radius);
       p.target(midX, s.trim[3] + out[3] + radius, radius);
       p.target(s.trim[0] - out[0] - radius, midY, radius);
@@ -299,6 +332,81 @@ bool fixPageAddMarks(const FixupCtx& f) {
     ++n;
   }
   if (n) f.note("added printer's marks on " + std::to_string(n) + " page(s)");
+  return true;
+}
+
+namespace {
+std::vector<SpotInk> spotsOnPage(const FixupCtx& f, int pageNo) {
+  std::vector<SpotInk> out;
+  for (size_t slot = 0; slot < f.pages.size(); ++slot) {
+    if (f.indexOf(slot) + 1 != pageNo) continue;
+    std::map<std::string, SpotInk> found;
+    std::set<QPDFObjGen> seen;
+    spotsIn(f.pages[slot].getAttribute("/Resources", false), seen, found, 0);
+    for (const auto& e : found) out.push_back(e.second);
+  }
+  return out;
+}
+
+Obj markForm(const FixupCtx& f, const MarkPen& p, double w, double h) {
+  Obj res = Obj::newDictionary();
+  res.replaceKey("/ColorSpace", p.spaces);
+  return formOf(f.ctx, "/Artifact BMC\nq\n" + p.text + "Q\nEMC\n", w, h, res);
+}
+}
+
+bool fixPlaceColourBar(const FixupCtx& f) {
+  const double w0 = f.num("width"), h0 = f.num("height");
+  if (w0 <= 0 || h0 <= 0) {
+    f.fail("no size given");
+    return true;
+  }
+  int n = placeStamp(f, [&](int pageNo, double& w, double& h) {
+    w = w0;
+    h = h0;
+    MarkPen p;
+    std::vector<SpotInk> spots = spotsOnPage(f, pageNo);
+    std::vector<std::string> cells = barCells(p, spots, false);
+    if (f.flag("tints")) {
+      for (const std::string& c : barCells(p, spots, true)) cells.push_back(c);
+    }
+    const double side = w / static_cast<double>(cells.size());
+    for (size_t i = 0; i < cells.size(); ++i) {
+      p.text += cells[i];
+      p.box(side * static_cast<double>(i), 0, side, h);
+    }
+    return markForm(f, p, w, h);
+  }, "/KuraColourBar", 1, true);
+  if (n) f.note("placed a colour bar on " + std::to_string(n) + " page(s)");
+  else f.fail("no page was chosen");
+  return true;
+}
+
+bool fixPlaceInkNames(const FixupCtx& f) {
+  const double size = f.num("size") > 0 ? f.num("size") : 6;
+  const bool stacked = f.flag("stacked");
+  int n = placeStamp(f, [&](int pageNo, double& w, double& h) {
+    MarkPen p;
+    std::vector<std::pair<std::string, std::string>> plates = {
+        {"Cyan", "1 0 0 0 k\n"}, {"Magenta", "0 1 0 0 k\n"}, {"Yellow", "0 0 1 0 k\n"}, {"Black", "0 0 0 1 k\n"}};
+    for (const SpotInk& i : spotsOnPage(f, pageNo)) plates.push_back({i.name.substr(1), p.ink(i, 1)});
+    const double row = size * 1.3;
+    h = stacked ? row * static_cast<double>(plates.size()) : row;
+    w = 0;
+    double x = 0, y = h - row + size * 0.3;
+    for (const auto& e : plates) {
+      std::string path;
+      const double wide = drawnText(f.ctx, e.first, size, path);
+      if (path.empty()) continue;
+      p.text += e.second + "q 1 0 0 1 " + MarkPen::num(x) + " " + MarkPen::num(y) + " cm\n" + path + "f\nQ\n";
+      w = std::max(w, x + wide);
+      if (stacked) y -= row;
+      else x += wide + size;
+    }
+    return markForm(f, p, w, h);
+  }, "/KuraInkNames", 1, true);
+  if (n) f.note("wrote the names of the inks on " + std::to_string(n) + " page(s)");
+  else f.fail("no page was chosen");
   return true;
 }
 }

@@ -937,6 +937,25 @@ void scrubToUnicode(Ctx& ctx, QPDFObjectHandle font) {
     return false;
   };
 
+  size_t loAt = 0;
+  auto startLater = [&](size_t a, size_t b) {
+    std::string dst = text.substr(a + 1, b - a - 2);
+    if (dst.size() != 4 || dst != "0000") return false;
+    std::string src = out.substr(loAt);
+    size_t end = src.find('>'), hiAt = src.find('<', 1);
+    if (src.empty() || src[0] != '<' || end == std::string::npos || hiAt == std::string::npos) return false;
+    int digits = static_cast<int>(end) - 1;
+    if (digits < 1 || digits > 8) return false;
+    unsigned long lo = std::strtoul(src.c_str() + 1, nullptr, 16);
+    if (std::strtoul(src.c_str() + hiAt + 1, nullptr, 16) <= lo) return false;
+    char next[16];
+    std::snprintf(next, sizeof(next), "%0*lX", digits, lo + 1);
+    out.replace(loAt + 1, static_cast<size_t>(digits), next);
+    out += "<0001>";
+    changed = true;
+    return true;
+  };
+
   size_t pos = 0;
   while (pos < text.size()) {
     size_t c1 = text.find("beginbfchar", pos);
@@ -976,8 +995,9 @@ void scrubToUnicode(Ctx& ctx, QPDFObjectHandle font) {
       out.append(text, copied, a - copied);
       bool isDst = range ? (phase == 2) : (phase == 1);
       if (isDst) {
-        if (!scrubDst(a, b)) out.append(text, a, b - a);
+        if (!(range && !inArray && startLater(a, b)) && !scrubDst(a, b)) out.append(text, a, b - a);
       } else {
+        if (phase == 0) loAt = out.size();
         out.append(text, a, b - a);
       }
       copied = b;

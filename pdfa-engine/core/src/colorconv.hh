@@ -22,7 +22,21 @@ struct InkRule {
   ColorValue look;
 };
 int mapInks(Ctx& ctx, const std::vector<InkRule>& rules, std::set<std::string>& used, std::set<std::string>& failures);
-int remapContentColors(Ctx& ctx, const ColorRemap& fn);
+struct RemapHow {
+  bool iccImages = false;
+  bool fromBlack = false;
+  int follow = 0;
+};
+int remapContentColors(Ctx& ctx, const ColorRemap& fn, const RemapHow& how = RemapHow());
+struct SpaceTarget {
+  int n = 0;
+  QPDFObjectHandle space;
+  std::function<bool(const double*, double*)> conv;
+  double lab[4] = {-100, 100, -100, 100};
+  bool fromLab = false;
+};
+using SpaceRemake = std::function<bool(const ColorValue& space, int components, SpaceTarget& out)>;
+int remakeSpaces(Ctx& ctx, const SpaceRemake& make, std::set<std::string>& failures);
 bool colorValueToLab(const ColorValue& c, double lab[3]);
 bool colorValueToProcess(const ColorValue& c, int n, std::vector<double>& out);
 double deltaE2000(const double* a, const double* b);

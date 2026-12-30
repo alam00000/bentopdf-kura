@@ -3863,6 +3863,7 @@ Draws printer's marks around the trim box: trim and bleed marks, registration ta
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `trim_marks` | bool | `true` |  | Lines at the corners of the trimmed page. Every trimmed job needs them. |
+| `style` | enum | `single` | single, double | double draws the corners of the trim and of the bleed as two lines each, and crosses instead of the registration targets. |
 | `bleed_marks` | bool | `false` |  | Shorter lines at the corners of the bleed, on pages that have one. Only some printers ask for them. |
 | `registration` | bool | `true` |  | A target in the middle of each side, in every ink. Used to align the inks. |
 | `colour_bars` | bool | `false` |  | Patches of every ink used on the page, their halftones and overprints. Only for proofs and process control. |
@@ -4091,6 +4092,23 @@ Sets a page box from another box, with a given or a changed size.
 | `y` | length | `0mm` |  |  |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
+#### `page.add_hems`: Add hems
+
+Mirrors the page across the edges of the trim box, corners included, for hems and pockets that are folded over. The bleed box takes the new edge and the page grows where there is no room.
+
+- References: Kura
+
+- Notes: What lay outside the trim box is covered by the hem. Nothing is drawn into pixels.
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `amount` | length | `30mm` |  | Width of the hem. A usual hem for banners. |
+| `top` | length | empty |  | Width at the top, where it differs from the amount. |
+| `bottom` | length | empty |  | Width at the bottom, where it differs from the amount. |
+| `left` | length | empty |  | Width at the left side, where it differs from the amount. |
+| `right` | length | empty |  | Width at the right side, where it differs from the amount. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
 ### Bleed
 
 #### `bleed.around_shape`: Bleed around a die line
@@ -4104,6 +4122,9 @@ Adds bleed around an irregular cutting contour by extending the artwork outward.
 | `amount` | length | `3mm` |  | Same as rectangular bleed. |
 | `resolution` | resolution | `300ppi` |  |  |
 | `die_line_check` | text | empty |  | Check that selects the cutting contour. |
+| `outline` | text | empty |  | The contour itself in page units, in place of a check: x y x y ..., several loops separated by semicolons. |
+| `line_width` | length | empty |  | Width of the line on the outline, which is not spread. |
+| `pages` | text | `all` |  |  |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `bleed.generate`: Generate bleed
@@ -4255,6 +4276,71 @@ Adds text on pages. Text may contain {variables}, {page}, {pages} and {date}.
 | `font` | text | `Helvetica` |  |  |
 | `size` | length | `10pt` |  |  |
 | `color` | text | `cmyk 0 0 0 100` |  | Solid black is the safe default for marks. |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.holes`: Mark holes along the edges
+
+Draws marks for eyelets or punching along the sides of a page box, at even distances.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `sides` | text | `all` |  | all, or a list of top, bottom, left and right. |
+| `style` | enum | `target` | target, ring, dot, cross |  |
+| `diameter` | length | `10mm` |  | Inner width of a common eyelet. |
+| `inset` | length | `15mm` |  | Distance of the centre from the edge. |
+| `from_corner` | length | empty |  | Distance of the first hole from the corner; empty: the same as the inset. |
+| `spacing` | length | `300mm` |  | Largest distance between two holes; they are spread evenly. |
+| `count` | count | empty |  | Number of holes on each side, in place of the distance. |
+| `line_width` | length | `0.5pt` |  |  |
+| `color` | text | `cmyk 0 0 0 100` |  |  |
+| `spot` | text | empty |  | Paint with this spot colour; the colour then describes how it looks. |
+| `relative_to` | enum | `trim` | media, crop, bleed, trim, art |  |
+| `layer` | text | empty |  |  |
+| `processing_step` | text | empty |  | Marks the layer as a processing step, such as Punching or Drilling. |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.colour_bar`: Place a colour bar
+
+Draws patches of every ink used on the page and of their overprints at a chosen place and size.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `width` | length | `100mm` |  |  |
+| `height` | length | `5mm` |  |  |
+| `tints` | bool | `true` |  | Halftones and a gray balance patch as well. |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.ink_names`: Place the names of the inks
+
+Writes the name of every ink used on the page, each in its own ink.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `size` | length | `6pt` |  |  |
+| `stacked` | bool | `false` |  | One name under the other. |
 | `x` | length | `0mm` |  |  |
 | `y` | length | `0mm` |  |  |
 | `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
@@ -4508,6 +4594,56 @@ Replaces colours close to a library colour (within a colour difference) by that 
 | `library` | text | required |  |  |
 | `max_delta_e` | number | `3` |  | ΔE 3 is a common just-noticeable difference in print. |
 
+#### `color.curves`: Change tones by curves
+
+Changes the tones of colours, images and shadings channel by channel. A colour keeps its colour space, and channels without a curve keep their numbers.
+
+- References: Kura
+
+- Notes: The numbers are those of the channel: more of an ink is higher, and so is more light. A curve for all channels of a kind comes after the one of the channel.
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `curves` | list | required |  | One curve per entry: channel = in:out in:out, in percent. Channels: gray, red, green, blue, rgb, cyan, magenta, yellow, black, cmyk, lightness, a, b, spots, or spot and a name. Example: cyan = 0:0 50:42 100:100. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `color.snap`: Move colours to a set
+
+Replaces every colour that lies close to one of a set by the nearest colour of the set. Colours of the set and their tints stay as they are, and so do spot colours.
+
+- References: ISO/CIE 11664-6
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `to` | list | required |  | Colours such as cmyk 0 0 0 100, or spot NAME = cmyk 0 60 100 0. |
+| `max_delta_e` | number | `2` |  | Largest colour difference (CIEDE2000). Two is hardly seen side by side. |
+| `tints` | bool | `true` |  | Tints of the set may be used as well. |
+| `images` | bool | `false` |  | Colours in images are moved too. Photographs would be posterized. |
+| `objects` | enum | `all` | all, text, vector |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `color.line_as_fill`: Use one colour for fill and line
+
+Gives the line of an object the colour of its fill, or the fill that of the line.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `take` | enum | `fill` | fill, line | Which of the two colours stays. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `color.process_to_devicen`: Write process colours as single inks
+
+Writes process colours as DeviceN colours of cyan, magenta, yellow and black. The plates stay the same.
+
+- References: ISO 32000-1 8.6.6.5
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `gray` | bool | `true` |  | Gray becomes the ink black. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
 ### Spot colours
 
 #### `spot.merge_names`: Merge spot colours that look the same
@@ -4529,6 +4665,7 @@ Gives spot colours whose names differ only in case, spacing or suffix one common
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `system` | enum | `any` | any, pantone, hks, others | others leaves Pantone and HKS colours alone. |
+| `suffix` | text | empty |  | One suffix for all names, such as C or U; for HKS colours K, N, E or Z. Empty: a common suffix stays. |
 
 #### `spot.registration_to_black`: Registration to black
 
@@ -4569,8 +4706,9 @@ Replaces the process colours that stand for a spot colour on screen.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `match` | text | required |  | Name or regular expression. |
-| `look` | text | required |  | Such as cmyk 0 60 100 0. |
+| `match` | text | empty |  | Name or regular expression; empty: every spot colour. |
+| `look` | text | empty |  | Such as cmyk 0 60 100 0; not needed with a library. |
+| `library` | text | empty |  | Swatch library (.ase, CxF or CSV with Lab or CMYK values); colours are found by name. |
 
 #### `spot.to_process`: Spot colours to process
 
@@ -4647,6 +4785,8 @@ Adds a white underprint separation under objects, along a shape, or as a full ba
 | `grow` | length | empty |  | Makes the white area larger than the artwork; a negative length makes it smaller. |
 | `white_areas` | bool | `false` |  | Objects painted white get the white plate as well. |
 | `objects` | text | empty |  | Check that selects objects to underlay. |
+| `tint` | percent | `100` |  | How much of the ink is printed. |
+| `processing_step` | text | empty |  | Marks the layer as a processing step, such as White or Varnish. |
 
 #### `ink.flatten_overprint`: Flatten overprint
 
@@ -4675,6 +4815,8 @@ Gives each ink a screen ruling, angle and dot shape.
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `screens` | text | required |  | One screen per ink, separated by semicolons: name, lines per inch, angle, shape. Example: Cyan 150 15 round; Default 150 45 round. |
+| `origin_x` | length | empty |  | Where the screens begin, from the page's origin (PDF 2.0). |
+| `origin_y` | length | empty |  |  |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 ### Transparency
@@ -4694,6 +4836,8 @@ Replaces transparency with opaque vector or raster content that looks the same.
 | `strokes_to_outlines` | bool | `false` |  | Draws the lines on flattened pages as filled shapes, so that they all print equally thick. |
 | `text_to_outlines` | bool | `false` |  | Draws the text on flattened pages as shapes. |
 | `keep_overprint` | bool | `true` |  | Off: overprinting objects are worked into what lies under them as well. |
+| `compression` | enum | `automatic` | automatic, zip, jpeg, jpeg2000 | How the pictures made by flattening are stored; those with spot colours are always zip. automatic uses JPEG for large pictures of photos and zip for all others. |
+| `quality` | number | `92` |  | Of JPEG and JPEG 2000, 1 to 100; JPEG 2000 at 100 loses nothing. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `transparency.remove_unneeded_groups`: Remove unneeded transparency groups
@@ -4716,6 +4860,7 @@ Sets the colour space in which transparent objects are blended, for pages and fo
 |---|---|---|---|---|
 | `space` | enum | `output_intent` | output_intent, CMYK, sRGB, Gray, DeviceCMYK, DeviceRGB, DeviceGray | The print condition's space is what PDF/X expects. |
 | `when` | enum | `always` | always, missing | missing leaves groups alone that name a blending space already. |
+| `groups` | enum | `all` | all, page | page leaves the groups inside pages alone, and pages without transparency as they are. |
 | `add_page_groups` | bool | `true` |  | Also gives pages without a transparency group one. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 

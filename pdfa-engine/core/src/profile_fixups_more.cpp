@@ -1230,10 +1230,18 @@ bool fixSpotToProcess(const FixupCtx& f) {
 
 bool fixSpotLook(const FixupCtx& f) {
   ColorValue look;
-  if (!parseColorText(f.str("look"), look)) {
+  std::map<std::string, ColorValue> library;
+  if (f.has("library")) {
+    for (const LibColor& c : loadColorLibrary(resolvePath(f, f.str("library")))) library.emplace(plainSpotName(c.name), c.look);
+    if (library.empty()) {
+      f.fail("no spot colour library could be read from \"" + f.str("library") + "\"");
+      return true;
+    }
+  } else if (!parseColorText(f.str("look"), look)) {
     f.fail("colour \"" + f.str("look") + "\" not understood");
     return true;
   }
+  const std::string match = f.has("match") ? f.str("match") : ".*";
   int n = 0;
   std::map<std::string, Obj> made;
   std::function<void(Obj, int)> walk = [&](Obj o, int depth) {
@@ -1241,7 +1249,12 @@ bool fixSpotLook(const FixupCtx& f) {
     if (o.isStream()) o = o.getDict();
     if (o.isArray() && o.getArrayNItems() == 4 && nameIs(o.getArrayItem(0), "/Separation") && o.getArrayItem(1).isName()) {
       std::string name = o.getArrayItem(1).getName().substr(1);
-      if (name == "All" || name == "None" || !regexLikeMatch(f.str("match"), name)) return;
+      if (name == "All" || name == "None" || !regexLikeMatch(match, name)) return;
+      if (!library.empty()) {
+        auto known = library.find(plainSpotName(name));
+        if (known == library.end()) return;
+        look = known->second;
+      }
       Obj& cs = made[name];
       if (!cs.isInitialized()) cs = separationSpace(f.ctx, name, look);
       o.setArrayItem(2, cs.getArrayItem(2));
@@ -1307,6 +1320,12 @@ bool fixHalftone(const FixupCtx& f) {
   Obj gs = Obj::newDictionary();
   gs.replaceKey("/Type", Obj::newName("/ExtGState"));
   gs.replaceKey("/HT", f.ctx.pdf.makeIndirectObject(ht));
+  if (f.has("origin_x") || f.has("origin_y")) {
+    Obj at = Obj::newArray();
+    at.appendItem(Obj::newReal(f.num("origin_x"), 3, true));
+    at.appendItem(Obj::newReal(f.num("origin_y"), 3, true));
+    gs.replaceKey("/HTO", at);
+  }
   gs = f.ctx.pdf.makeIndirectObject(gs);
   for (auto& ph : f.pages) {
     Obj res = ph.getAttribute("/Resources", true);
@@ -1600,6 +1619,6 @@ FixFn findMoreFix(const std::string& id) {
   };
   if (id == "content.bring_to_front.check") return fixObjects;
   auto it = table.find(id);
-  return it == table.end() ? findImageFix(id) : it->second;
+  return it != table.end() ? it->second : findPressFix(id) ? findPressFix(id) : findImageFix(id);
 }
 }
