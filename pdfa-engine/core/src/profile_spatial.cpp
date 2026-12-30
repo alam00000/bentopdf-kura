@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <list>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <string>
 #include <vector>
@@ -334,6 +336,7 @@ struct SpatialCache {
   std::vector<std::string> streamProblems, resourceProblems;
   std::map<int, std::vector<InkObj>> ink;
   Raster raster;
+  std::list<InkSheet> sheets;
 };
 
 SpatialCache& cacheOf(const Events& ev) {
@@ -405,6 +408,7 @@ bool sameObj(const SObj& a, const SObj& b) {
 }
 
 constexpr double kProbe = 2e-3;
+constexpr size_t kKeptInk = size_t{192} << 20;
 
 Pt lerp(const Pt& a, const Pt& b, double t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; }
 
@@ -1441,14 +1445,6 @@ void pixelToUser(const Raster& r, double px, double py, double& x, double& y) {
   }
 }
 
-double rasterDpi(const PageFacts& p, double want) {
-  const Box& b = cropOf(p);
-  double area = (b.x1 - b.x0) * (b.y1 - b.y0) / (72.0 * 72.0);
-  double dpi = std::max(1.0, want);
-  if (area > 0 && area * dpi * dpi > 8e6) dpi = std::max(1.0, std::sqrt(8e6 / area));
-  return dpi;
-}
-
 bool hasEmptyArea(const Raster& r, const Box& area, double minW, double minH) {
   double s = r.dpi / 72.0;
   int rw = std::max(1, static_cast<int>(std::ceil(minW * s))), rh = std::max(1, static_cast<int>(std::ceil(minH * s)));
@@ -1740,7 +1736,7 @@ int dieLineBleedMissing(const std::string& name, double width, const PageFacts& 
   if (region.empty()) return 0;
   Box crop = cropOf(p);
   if (!crop.valid) return -1;
-  double dpi = rasterDpi(p, 144);
+  double dpi = rasterResolution(p, 144);
   Raster r;
   r.dpi = dpi;
   std::string rgb;
@@ -1899,6 +1895,27 @@ int evalRelation(const PfAtom& a, const Subject& s, const Events& ev, bool& supp
   return compare(Value(it->second), a);
 }
 
+bool deepEnough(const ShapeSet& a, const ShapeSet& b, double depth) {
+  if (depth <= 0) return true;
+  std::vector<Pt> edge;
+  exposed(b, [&](const Pt& p) { edge.push_back(p); });
+  auto deep = [&](const Pt& p) {
+    for (const Pt& q : edge) {
+      if (std::hypot(p.x - q.x, p.y - q.y) < depth) return false;
+    }
+    return true;
+  };
+  auto any = [&](const ShapeSet& from, const ShapeSet& in) {
+    for (const Shape* s : from) {
+      for (const Pt& p : s->fill) {
+        if (inSet(in, p) && deep(p)) return true;
+      }
+    }
+    return false;
+  };
+  return any(a, b) || any(b, a);
+}
+
 int evalShapeRelation(const PfAtom& a, const Subject& s, const Events& ev, bool& supported) {
   SpatialCache& c = cacheOf(ev);
   const std::vector<SObj>* all = nullptr;
@@ -1912,7 +1929,9 @@ int evalShapeRelation(const PfAtom& a, const Subject& s, const Events& ev, bool&
   }
   ShapeSet sa{&shapeOf(*o, ev, c, false)};
   Rel r = master.empty() ? kApart : classify(sa, master);
+  if (r != kApart && !deepEnough(sa, master, paramNum(a, "min_overlap"))) r = kApart;
   std::string v = r == kAIn ? "inside" : r == kApart ? "outside" : "crosses";
+  if (asks(a, "covers") && r != kApart && tally(master, sa).out == 0) v = "covers";
   double band = paramNum(a, "edge_band");
   if (asks(a, "in_edge_band") && !master.empty() && reaches(sa, master, band, band)) v = "in_edge_band";
   return compare(Value(v), a);
@@ -2021,7 +2040,7 @@ int evalBleedMissing(const PfAtom& a, const Subject& s, const Events& ev, bool& 
 
 const Raster* rasterFor(const Subject& s, const Events& ev, double dpi, bool& supported) {
   const PageFacts* p = pageOf(s, ev);
-  const Raster* r = p ? rasterOf(ev, *p, cacheOf(ev), rasterDpi(*p, dpi)) : nullptr;
+  const Raster* r = p ? rasterOf(ev, *p, cacheOf(ev), rasterResolution(*p, dpi)) : nullptr;
   if (p && !r) supported = false;
   return r;
 }
@@ -2038,6 +2057,22 @@ int evalEmptyArea(const PfAtom& a, const Subject& s, const Events& ev, bool& sup
 
 int evalInkArea(const PfAtom& a, const Subject& s, const Events& ev, bool& supported) {
   const std::string& inks = param(a, "inks");
+  const PageFacts* pf = pageOf(s, ev);
+  if (const InkSheet* sheet = pf ? inkSheetOf(ev, *pf, paramNum(a, "sample_resolution")) : nullptr) {
+    const size_t n = static_cast<size_t>(sheet->w) * sheet->h;
+    std::vector<int> sums(n, 0);
+    for (const InkPlate& plate : sheet->plates) {
+      const std::string& name = std::get<0>(plate);
+      if (inks == "black" ? name != "Black" : inks == "process" ? !isProcessPlate(name) : inks == "spot" && isProcessPlate(name)) continue;
+      const unsigned char* d = reinterpret_cast<const unsigned char*>(std::get<2>(plate).data());
+      for (size_t i = 0; i < n; ++i) sums[i] += 255 - d[i];
+    }
+    const double least = paramNum(a, "ink") * 255.0 / 100.0 - 0.5;
+    const size_t over = static_cast<size_t>(std::count_if(sums.begin(), sums.end(), [&](int v) { return v > 0 && v >= least; }));
+    const double page = (sheet->box.x1 - sheet->box.x0) * (sheet->box.y1 - sheet->box.y0) * sheet->unit * sheet->unit;
+    const double one = lengthToPt("1", param(a, "unit"));
+    return compare(Value(page * over / n / (one * one)), a);
+  }
   if (inks == "spot") {
     supported = false;
     return 0;
@@ -2051,7 +2086,8 @@ int evalInkArea(const PfAtom& a, const Subject& s, const Events& ev, bool& suppo
     for (int k = k0; k < 4; ++k) sum += r->cmyk[i * 4 + k];
     if (sum > 0 && sum >= thr - 1e-9) area += px;
   }
-  return compare(Value(area / lengthToPt("1", param(a, "unit"))), a);
+  const double one = lengthToPt("1", param(a, "unit"));
+  return compare(Value(area / (one * one)), a);
 }
 
 int evalInkCoverage(const PfAtom& a, const Subject& s, const Events& ev, bool& supported) {
@@ -2080,16 +2116,23 @@ int evalInkCoverage(const PfAtom& a, const Subject& s, const Events& ev, bool& s
       return 0;
     }
     double x = region.x0 + v[0], y = region.y0 + v[1];
+    if (v[2] == 0) v[2] = region.x1 - x;
+    if (v[3] == 0) v[3] = region.y1 - y;
     region = overlapOf(region, {std::min(x, x + v[2]), std::min(y, y + v[3]), std::max(x, x + v[2]), std::max(y, y + v[3]), true});
     if (!region.valid) return compare(Value(0), a);
   }
   double m = paramNum(a, "min_area");
+  if (const InkSheet* sheet = inkSheetOf(ev, *p, paramNum(a, "sample_resolution"))) {
+    std::vector<size_t> all(sheet->plates.size());
+    std::iota(all.begin(), all.end(), size_t{0});
+    return compare(Value(inkPeakOf(*sheet, all, region, m)), a);
+  }
   buildInk(ev, c);
   double peak = inkPeak(c.ink[p->page], region, m);
   bool shaded = false;
   for (const PaintEvent& e : ev.paints) shaded = shaded || (e.page == p->page && (e.shade || e.color.cls == "pattern"));
   if (shaded && ev.raster) {
-    if (const Raster* r = rasterOf(ev, *p, c, rasterDpi(*p, paramNum(a, "sample_resolution")))) {
+    if (const Raster* r = rasterOf(ev, *p, c, rasterResolution(*p, paramNum(a, "sample_resolution")))) {
       peak = std::max(peak, rasterPeak(*r, region, m));
     }
   }
@@ -2203,6 +2246,84 @@ long long sweepFormObjects(const std::vector<const PfCondition*>& conds, int log
     }
   }
   return hits;
+}
+
+bool isProcessPlate(const std::string& name) {
+  return name == "Cyan" || name == "Magenta" || name == "Yellow" || name == "Black";
+}
+
+const InkSheet* inkSheetOf(const Events& ev, const PageFacts& p, double want, bool registrationApart) {
+  if (!ev.inks) return nullptr;
+  std::list<InkSheet>& kept = cacheOf(ev).sheets;
+  const double dpi = rasterResolution(p, want);
+  for (auto it = kept.begin(); it != kept.end(); ++it) {
+    if (it->page != p.page || it->dpi != dpi || it->registrationApart != registrationApart) continue;
+    kept.splice(kept.begin(), kept, it);
+    return it->plates.empty() ? nullptr : &*it;
+  }
+  auto bytes = [](const InkSheet& s) { return s.plates.size() * s.w * static_cast<size_t>(s.h); };
+  size_t total = 0;
+  for (auto it = kept.begin(); it != kept.end();) {
+    total += bytes(*it);
+    it = total > kKeptInk ? kept.erase(it) : std::next(it);
+  }
+  InkSheet s;
+  s.page = p.page;
+  s.dpi = dpi;
+  s.registrationApart = registrationApart;
+  s.box = inter(cropOf(p), p.media);
+  QPDFObjectHandle unit = p.obj.getKey("/UserUnit");
+  if (unit.isNumber() && unit.getNumericValue() > 0) s.unit = unit.getNumericValue();
+  if (!s.box.valid || !ev.inks(p.page, dpi, s.box, registrationApart, s.w, s.h, s.plates)) s.plates.clear();
+  const size_t px = static_cast<size_t>(s.w) * s.h;
+  for (const InkPlate& plate : s.plates) {
+    if (std::get<2>(plate).size() == px) continue;
+    s.plates.clear();
+    break;
+  }
+  kept.push_front(std::move(s));
+  return kept.front().plates.empty() ? nullptr : &kept.front();
+}
+
+double inkPeakOf(const InkSheet& s, const std::vector<size_t>& plates, const Box& region, double side) {
+  Box in = inter(region, s.box);
+  if (!in.valid || plates.empty()) return 0;
+  const double sx = s.w / (s.box.x1 - s.box.x0), sy = s.h / (s.box.y1 - s.box.y0);
+  auto at = [](double v, int most) { return std::clamp(static_cast<int>(std::lround(v)), 0, most); };
+  const int x0 = at((in.x0 - s.box.x0) * sx, s.w), x1 = at((in.x1 - s.box.x0) * sx, s.w);
+  const int y0 = at((s.box.y1 - in.y1) * sy, s.h), y1 = at((s.box.y1 - in.y0) * sy, s.h);
+  const int W = x1 - x0, H = y1 - y0;
+  if (W <= 0 || H <= 0) return 0;
+  const int k = std::max(1, static_cast<int>(std::lround(side / s.unit * s.dpi / 72)));
+  const int kx = std::min(k, W), ky = std::min(k, H);
+  std::vector<long long> columns(static_cast<size_t>(W), 0);
+  long long best = 0;
+  auto row = [&](int y, int sign) {
+    for (size_t p : plates) {
+      const unsigned char* d = reinterpret_cast<const unsigned char*>(std::get<2>(s.plates[p]).data()) + static_cast<size_t>(y) * s.w + x0;
+      for (int x = 0; x < W; ++x) columns[static_cast<size_t>(x)] += sign * (255 - d[x]);
+    }
+  };
+  for (int y = 0; y < H; ++y) {
+    row(y0 + y, 1);
+    if (y >= ky) row(y0 + y - ky, -1);
+    if (y < ky - 1) continue;
+    long long sum = 0;
+    for (int x = 0; x < W; ++x) {
+      sum += columns[static_cast<size_t>(x)];
+      if (x >= kx) sum -= columns[static_cast<size_t>(x - kx)];
+      if (x >= kx - 1) best = std::max(best, sum);
+    }
+  }
+  return best * 100.0 / 255.0 / kx / ky;
+}
+
+double rasterResolution(const PageFacts& p, double want) {
+  const Box& b = cropOf(p);
+  double area = (b.x1 - b.x0) * (b.y1 - b.y0) / (72.0 * 72.0);
+  double dpi = std::max(1.0, want);
+  if (area > 0 && area * dpi * dpi > 8e6) dpi = std::max(1.0, std::sqrt(8e6 / area));
+  return dpi;
 }
 
 void registerSpatialChecks(CheckTable& t) {

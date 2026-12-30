@@ -20,10 +20,19 @@ struct RawImage {
 };
 
 RawImage decodeImage(QPDFObjectHandle image);
+void cutoutToStencil(Ctx& ctx, QPDFObjectHandle image);
+int jpxChannels(const std::string& data);
 std::string encodeCmykJpeg(const std::string& cmyk, int width, int height, int quality);
 std::string encodeJpeg(const std::string& samples, int width, int height, int comps,
                        int quality);
 std::string flateCompress(const std::string& data, int level = 6);
+std::string predicted(const std::string& px, size_t row, int bpp);
+bool storePixels(QPDFObjectHandle image, const RawImage& img, bool lossy, size_t sourceBytes = 0);
+void storePixels(QPDFObjectHandle image, std::string& samples, int width, int height, int comps, bool lossy = false);
+bool drawsPhotos(QPDFObjectHandle resources);
+void blankImage(Ctx& ctx, QPDFObjectHandle image);
+bool jpxIsLossy(const std::string& raw);
+void softMasksToStencils(Ctx& ctx, int& replaced, int& removed);
 bool flattenImageSMask(Ctx& ctx, QPDFObjectHandle image);
 RawImage decodeJpxData(const std::string& data, std::string& alphaOut, bool indices = false);
 

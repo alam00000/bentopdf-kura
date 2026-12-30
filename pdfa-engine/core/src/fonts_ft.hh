@@ -435,6 +435,7 @@ struct CmapSpace {
   uint32_t lo;
   uint32_t hi;
 };
+bool glyphOutline(FT_Face face, unsigned gid, double x, double y, double scale, std::string& out);
 bool predefinedCmap(const std::string& name, std::vector<CmapSpace>& spaces, std::map<uint32_t, int>& code2cid,
                     std::string* ordering = nullptr);
 uint32_t orderingCidToUnicode(const std::string& ordering, uint32_t cid);

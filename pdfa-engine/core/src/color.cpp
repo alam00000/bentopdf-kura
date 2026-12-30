@@ -716,6 +716,26 @@ void collectSpecialSpaces(QPDFObjectHandle o, Visited& visited,
 
 }
 
+std::vector<QPDFObjectHandle> spaceArrays(QPDF& pdf, const std::set<std::string>& families) {
+  std::vector<QPDFObjectHandle> out;
+  std::function<void(QPDFObjectHandle, int)> walk = [&](QPDFObjectHandle o, int depth) {
+    if (depth > 12) return;
+    if (o.isStream()) o = o.getDict();
+    if (o.isArray()) {
+      if (o.getArrayNItems() >= 2 && families.count(nameOf(o.getArrayItem(0)))) out.push_back(o);
+      for (int i = 0; i < o.getArrayNItems(); ++i) {
+        if (!o.getArrayItem(i).isIndirect()) walk(o.getArrayItem(i), depth + 1);
+      }
+    } else if (o.isDictionary()) {
+      for (const std::string& k : o.getKeys()) {
+        if (!o.getKey(k).isIndirect()) walk(o.getKey(k), depth + 1);
+      }
+    }
+  };
+  for (QPDFObjectHandle obj : pdf.getAllObjects()) walk(obj, 0);
+  return out;
+}
+
 bool sameValue(QPDFObjectHandle a, QPDFObjectHandle b, int depth) {
   if (depth > 16) return false;
   if (a.isIndirect() && b.isIndirect() && a.getObjGen() == b.getObjGen()) return true;
@@ -1408,6 +1428,10 @@ void passColorPrint(Ctx& ctx, ColorUsage& usage) {
         why = "each address in the press-profile reference must be a file specification";
         return false;
       }
+      if (u.isDictionary() && !ctx.pdf20Print() && (u.hasKey("/EF") || u.hasKey("/DOS") || u.hasKey("/Mac") || u.hasKey("/Unix"))) {
+        why = "an address in the press-profile reference must be a web address, without an embedded or local file";
+        return false;
+      }
     }
     if (!ref.getKey("/ProfileName").isString()) {
       why = "the press-profile reference must name the profile it points to";
@@ -1523,7 +1547,7 @@ void passColorPrint(Ctx& ctx, ColorUsage& usage) {
         if (embeddedOk) {
           bool fits = ctx.isE() || cs == "CMYK" || ((cs == "RGB " || cs == "GRAY") && !ctx.cmykIntentOnly());
           if (fits && !ctx.isE() && !ctx.opt.verifyOnly) {
-            if (cs == "RGB " && (usage.cmyk || usage.gray)) fits = false;
+            if (cs == "RGB " && (usage.cmyk || (usage.gray && !ctx.pdf20Print()))) fits = false;
             if (cs == "GRAY" && (usage.cmyk || usage.rgb)) fits = false;
           }
           if (fits) {
@@ -1793,10 +1817,8 @@ void passColorPrint(Ctx& ctx, ColorUsage& usage) {
                 "device colour is used but the referenced press profile has no " + list + " channel", true);
     }
     bool rgbAlternate = false;
-    for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-      if (!obj.isArray() || obj.getArrayNItems() < 3) continue;
-      std::string fam = nameOf(obj.getArrayItem(0));
-      if ((fam == "/Separation" || fam == "/DeviceN") && nameIs(obj.getArrayItem(2), "/DeviceRGB")) rgbAlternate = true;
+    for (QPDFObjectHandle obj : spaceArrays(ctx.pdf, {"/Separation", "/DeviceN"})) {
+      if (obj.getArrayNItems() > 2 && nameIs(obj.getArrayItem(2), "/DeviceRGB")) rgbAlternate = true;
     }
     if (usage.rgb || rgbAlternate) {
       ctx.issue("RGB_NOT_PERMITTED",
@@ -1805,7 +1827,7 @@ void passColorPrint(Ctx& ctx, ColorUsage& usage) {
   }
 
   if (ctx.opt.verifyOnly && !ctx.isE() &&
-      ((anchor == "RGB " && (usage.cmyk || usage.gray || !usage.cmykAlternates.empty())) ||
+      ((anchor == "RGB " && (usage.cmyk || (usage.gray && !ctx.pdf20Print()) || !usage.cmykAlternates.empty())) ||
        (anchor == "GRAY" && (usage.cmyk || !usage.cmykAlternates.empty())))) {
     ctx.issue("DEVICE_COLOR_OUTSIDE_INTENT",
               std::string(usage.cmyk || !usage.cmykAlternates.empty() ? "DeviceCMYK" : "DeviceGray") +
@@ -2115,6 +2137,37 @@ void passDowngradeIcc(Ctx& ctx) {
                   "(visual difference possible)",
               true);
   }
+}
+
+void namePrintProfile(Ctx& ctx, const std::string& p) {
+  if (p.size() < 132) return;
+  std::string model = p.substr(16, 4);
+  int n = model == "CMYK" ? 4 : model == "RGB " ? 3 : model == "GRAY" ? 1 : 0;
+  if (!n) return;
+  QPDFObjectHandle oi = QPDFObjectHandle::newDictionary();
+  oi.replaceKey("/Type", QPDFObjectHandle::newName("/OutputIntent"));
+  oi.replaceKey("/S", QPDFObjectHandle::newName(p.substr(12, 4) == "prtr" ? "/GTS_PDFX" : "/GTS_PDFA1"));
+  std::string desc = iccDescription(p), registered = registeredCondition(desc);
+  std::string info = ctx.opt.outputConditionInfo.empty() ? desc : ctx.opt.outputConditionInfo;
+  std::string ident = !ctx.opt.outputConditionIdentifier.empty() ? ctx.opt.outputConditionIdentifier
+                      : !registered.empty()                     ? registered : std::string("Custom");
+  std::string registry = !ctx.opt.outputConditionRegistry.empty() ? ctx.opt.outputConditionRegistry
+                         : !registered.empty()                   ? std::string("http://www.color.org") : std::string();
+  oi.replaceKey("/OutputConditionIdentifier", QPDFObjectHandle::newUnicodeString(ident));
+  if (!info.empty()) {
+    oi.replaceKey("/OutputCondition", QPDFObjectHandle::newUnicodeString(info));
+    oi.replaceKey("/Info", QPDFObjectHandle::newUnicodeString(info));
+  }
+  if (!registry.empty()) oi.replaceKey("/RegistryName", QPDFObjectHandle::newUnicodeString(registry));
+  oi.replaceKey("/DestOutputProfile", buildIccStream(ctx, reinterpret_cast<const unsigned char*>(p.data()), static_cast<unsigned int>(p.size()), n));
+  QPDFObjectHandle root = ctx.pdf.getRoot(), list = root.getKey("/OutputIntents");
+  QPDFObjectHandle now = QPDFObjectHandle::newArray();
+  for (int i = 0; list.isArray() && i < list.getArrayNItems(); ++i) {
+    QPDFObjectHandle o = list.getArrayItem(i);
+    if (!o.isDictionary() || nameOf(o.getKey("/S")) != nameOf(oi.getKey("/S"))) now.appendItem(o);
+  }
+  now.appendItem(ctx.pdf.makeIndirectObject(oi));
+  root.replaceKey("/OutputIntents", now);
 }
 
 void passColor(Ctx& ctx) {

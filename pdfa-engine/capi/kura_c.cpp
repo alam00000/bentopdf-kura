@@ -133,6 +133,8 @@ void applyOptions(const kura_options* options, pdfa::Options& opt) {
   opt.placesPerCheck = options->places_per_check;
   opt.visibleLayersOnly = options->visible_layers_only != 0;
   if (options->page_range) opt.pageRange = options->page_range;
+  if (options->inventory) opt.inventory = options->inventory;
+  opt.inventoryMinPixels = options->inventory_min_pixels;
   if (options->input_name) opt.inputName = options->input_name;
   std::vector<std::string> iccFolders = splitLines(options->icc_folders);
   if (!iccFolders.empty()) {
@@ -236,6 +238,11 @@ extern "C" kura_result* kura_convert(const unsigned char* data, size_t size, con
 #ifdef KURA_WITH_PDFIUM
     opt.rasterizePage = kura::makeRasterizer(data, size, opt.password);
     opt.renderPdf = kura::renderFirstPage;
+    opt.openPage = kura::openPageDrawer;
+    if (options && options->original_pdf && options->original_pdf_len) {
+      opt.rasterizeOriginal = kura::makeRasterizer(options->original_pdf, options->original_pdf_len,
+                                                   options->original_password ? options->original_password : "");
+    }
 #endif
     pdfa::Result r = pdfa::convert(data, size, opt);
     impl->pdf.assign(r.pdf.begin(), r.pdf.end());

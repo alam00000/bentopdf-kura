@@ -156,14 +156,21 @@ bool cmpNumbers(double l, const std::string& op, double r, double tol) {
   return false;
 }
 
+}
+
 const std::regex* regexFor(const std::string& pattern, bool icase) {
   thread_local std::map<std::pair<std::string, bool>, std::unique_ptr<std::regex>> cache;
   auto key = std::make_pair(pattern, icase);
   auto it = cache.find(key);
   if (it != cache.end()) return it->second.get();
   std::unique_ptr<std::regex> re;
+  std::string text = pattern;
+  for (size_t at; (at = text.find("(?i)")) != std::string::npos;) {
+    text.erase(at, 4);
+    icase = true;
+  }
   try {
-    re = std::make_unique<std::regex>(pattern, icase ? std::regex::ECMAScript | std::regex::icase
+    re = std::make_unique<std::regex>(text, icase ? std::regex::ECMAScript | std::regex::icase
                                                      : std::regex::ECMAScript);
   } catch (const std::regex_error&) {
   }
@@ -171,6 +178,8 @@ const std::regex* regexFor(const std::string& pattern, bool icase) {
   cache.emplace(key, std::move(re));
   return out;
 }
+
+namespace {
 
 bool textOp(const std::string& raw, const std::string& op, const PfAtom& a) {
   std::string v = a.icase ? lower(raw) : raw;
@@ -544,6 +553,7 @@ const CheckTable& checkTable() {
     registerObjectChecks(t);
     registerExtChecks(t);
     registerSpatialChecks(t);
+    registerEffortChecks(t);
     return t;
   }();
   return table;

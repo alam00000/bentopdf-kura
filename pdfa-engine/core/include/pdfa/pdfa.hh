@@ -1,10 +1,12 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -31,6 +33,11 @@ struct ColorRule {
   unsigned sources = kAnySource;
   Action action = kConvert;
   int intent = -1;
+  std::string destName;
+  std::string destProfile;
+  int embed = -1;
+  double minTextSize = 0;
+  double maxTextSize = 0;
 };
 
 struct ColorJob {
@@ -38,6 +45,7 @@ struct ColorJob {
   bool enabled = false;
   std::string destName;
   std::string destProfile;
+  bool destFromFile = false;
   std::string deviceLink;
   std::string rgbName = "sRGB IEC61966-2.1";
   std::string cmykName;
@@ -45,6 +53,8 @@ struct ColorJob {
   Embed embed = kEmbedOutputIntent;
   bool blackPointCompensation = true;
   bool preserveBlack = true;
+  bool keepPureBlack = false;
+  bool keepPrimaries = false;
   bool softMasks = true;
   bool processSeparationsAsCmyk = false;
   bool grayToBlackOnly = false;
@@ -58,6 +68,10 @@ struct ColorJob {
   double quickUnderColorRemoval = 1.0;
   std::vector<ColorRule> rules;
 };
+
+using InkPlate = std::tuple<std::string, std::array<float, 4>, std::string>;
+using PageDrawer = std::function<bool(int fullWidth, int fullHeight, const std::array<int, 4>& part, std::string& rgb,
+                                      std::vector<InkPlate>& plates)>;
 
 struct Options {
   Level level = Level::A2B;
@@ -73,8 +87,11 @@ struct Options {
   std::string vtRecords;
   std::function<bool(int pageIndex, double dpi, int& width, int& height, std::string& rgb)>
       rasterizePage;
+  std::function<bool(int pageIndex, double dpi, int& width, int& height, std::string& rgb)>
+      rasterizeOriginal;
   std::function<bool(const std::string& pdf, double dpi, int& width, int& height, std::string& rgb)>
       renderPdf;
+  std::function<PageDrawer(const std::string& pdf, const std::string& press, bool inks)> openPage;
   double rasterDpi = 300.0;
   double imageMaxPpi = 0.0;
   double imageDownsampleAbovePpi = 0.0;
@@ -119,6 +136,8 @@ struct Options {
   std::set<int> rasterPages;
   std::map<std::string, std::string> profileVars;
   std::string pageRange;
+  std::string inventory;
+  int inventoryMinPixels = 0;
   bool levelFromProfile = false;
   bool noStandard = false;
   std::string pdfVersion;
@@ -175,6 +194,7 @@ struct Result {
   std::string suggestedLevel;
   std::string level;
   bool compliant = false;
+  std::string inventory;
 };
 
 Result convert(const unsigned char* data, std::size_t size, const Options& options);

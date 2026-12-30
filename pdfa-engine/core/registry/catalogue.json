@@ -22,6 +22,16 @@
       "description": "Page geometry, boxes, labels, rotation and page-level properties."
     },
     {
+      "id": "bleed",
+      "title": "Bleed",
+      "description": "Content past the trimmed edge."
+    },
+    {
+      "id": "place",
+      "title": "Added content",
+      "description": "Text, images, pages and codes put on pages."
+    },
+    {
       "id": "print",
       "title": "Print production",
       "description": "Ink, bleed, separations, spot naming, halftones and trapping."
@@ -32,6 +42,11 @@
       "description": "Paths, text, images and shadings as objects: kind, painting, position and relations."
     },
     {
+      "id": "graphics",
+      "title": "Graphics settings",
+      "description": "Flatness, intents and line settings of objects."
+    },
+    {
       "id": "xobject",
       "title": "Form and reference XObjects",
       "description": "Reusable forms and external references."
@@ -40,6 +55,16 @@
       "id": "color",
       "title": "Colour",
       "description": "Colour spaces, ink amounts, overprint and spot colours of objects."
+    },
+    {
+      "id": "spot",
+      "title": "Spot colours",
+      "description": "Names and looks of spot colours."
+    },
+    {
+      "id": "ink",
+      "title": "Inks and screens",
+      "description": "Ink limits, overprinting, screens and transfer curves."
     },
     {
       "id": "icc",
@@ -477,6 +502,27 @@
       ],
       "applies_to": "annotation",
       "notes": "Values: invisible, hidden, print, no_zoom, no_rotate, no_view, read_only, locked, toggle_no_view, locked_contents; 'missing' when there is no F entry."
+    },
+    {
+      "id": "annotation.opacity",
+      "group": "annotation",
+      "title": "Annotation opacity",
+      "description": "How opaque the annotation says it is, in percent.",
+      "value": "percent",
+      "operators": [
+        "<",
+        "<=",
+        "==",
+        "!=",
+        ">=",
+        ">",
+        "multiple_of"
+      ],
+      "params": [],
+      "standards": [
+        "ISO 32000-2 12.5.2"
+      ],
+      "applies_to": "annotation"
     },
     {
       "id": "annotation.interactive",
@@ -1185,6 +1231,45 @@
       "applies_to": "object"
     },
     {
+      "id": "color.near",
+      "group": "color",
+      "title": "Close to a colour",
+      "description": "Whether the object is painted with a given colour, or one close to it.",
+      "value": "bool",
+      "operators": [
+        "is"
+      ],
+      "params": [
+        {
+          "name": "paint",
+          "type": "enum",
+          "enum": [
+            "any",
+            "fill",
+            "stroke"
+          ],
+          "default": "any",
+          "default_reason": "Any: the fill for filled objects and the stroke for stroked ones."
+        },
+        {
+          "name": "color",
+          "type": "text",
+          "required": true,
+          "description": "Such as cmyk 0 100 100 0, rgb 255 0 0 or gray 50."
+        },
+        {
+          "name": "tolerance",
+          "type": "percent",
+          "default": "1%",
+          "default_reason": "Hides rounding only."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ],
+      "applies_to": "object"
+    },
+    {
       "id": "color.overprint",
       "group": "color",
       "title": "Overprint",
@@ -1337,6 +1422,34 @@
       "notes": "kind: spot, registration (All), none (None), process (a process ink name used as a spot). colour_system: pantone, hks or other, from the name suffix."
     },
     {
+      "id": "color.spot_alternate",
+      "group": "color",
+      "title": "Alternate value of a spot colour",
+      "description": "One component of the colour that stands in for a spot colour: percent for gray, RGB and CMYK, the plain value for Lab.",
+      "value": "number",
+      "operators": [
+        "<",
+        "<=",
+        "==",
+        "!=",
+        ">=",
+        ">",
+        "multiple_of"
+      ],
+      "params": [
+        {
+          "name": "component",
+          "type": "count",
+          "default": 1,
+          "description": "Which component, counted from 1."
+        }
+      ],
+      "standards": [
+        "ISO 32000-2 8.6.6.4"
+      ],
+      "applies_to": "object"
+    },
+    {
       "id": "color.total_ink",
       "group": "color",
       "title": "Total ink of the object",
@@ -1373,6 +1486,40 @@
         "ISO 12647-2 5.3"
       ],
       "applies_to": "object"
+    },
+    {
+      "id": "color.lowest_ink",
+      "group": "color",
+      "title": "Smallest ink of the object",
+      "description": "Smallest amount above zero among the inks of the object's colour, in percent.",
+      "value": "percent",
+      "operators": [
+        "<",
+        "<=",
+        "==",
+        "!=",
+        ">=",
+        ">",
+        "multiple_of"
+      ],
+      "params": [
+        {
+          "name": "paint",
+          "type": "enum",
+          "enum": [
+            "any",
+            "fill",
+            "stroke"
+          ],
+          "default": "any",
+          "default_reason": "Any: the fill for filled objects and the stroke for stroked ones."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ],
+      "applies_to": "object",
+      "notes": "Very light tints do not hold on press."
     },
     {
       "id": "color.unused_resource",
@@ -1799,6 +1946,12 @@
           "default": "outside"
         },
         {
+          "name": "edges",
+          "type": "list",
+          "default_reason": "Empty: all four edges.",
+          "description": "Only these edges: left, bottom, right, top, as seen on the unturned page."
+        },
+        {
           "name": "unit",
           "type": "enum",
           "enum": [
@@ -2111,13 +2264,19 @@
           "type": "length",
           "default": "2mm",
           "default_reason": "Kura default: content within 2 mm of a cut is at risk of being trimmed (half of a 3 mm bleed plus tolerance)."
+        },
+        {
+          "name": "min_overlap",
+          "type": "length",
+          "default": "0mm",
+          "description": "Objects reaching less far into the shape count as outside."
         }
       ],
       "standards": [
         "Kura"
       ],
       "applies_to": "object",
-      "notes": "Values: inside, outside, crosses, in_edge_band."
+      "notes": "Values: inside, outside, crosses, in_edge_band, covers (the whole shape lies under the object)."
     },
     {
       "id": "content.sharp_corners",
@@ -3071,6 +3230,21 @@
       "notes": "Values: wrong_length, keyword_line_ends, external_file, external_filter, external_decode_parms, has_dl_entry, dl_inaccurate, uses_crypt_filter."
     },
     {
+      "id": "document.streams_readable",
+      "group": "document",
+      "title": "All streams can be decoded",
+      "description": "Every compressed stream of the file decodes without an error.",
+      "value": "bool",
+      "operators": [
+        "is"
+      ],
+      "params": [],
+      "standards": [
+        "ISO 32000-2 7.4"
+      ],
+      "applies_to": "document"
+    },
+    {
       "id": "document.title",
       "group": "document",
       "title": "Document title",
@@ -3353,7 +3527,8 @@
             "bbox_bottom",
             "bbox_right",
             "bbox_top",
-            "largest_cid"
+            "largest_cid",
+            "cmap_tables"
           ],
           "default": "x_height"
         }
@@ -3770,6 +3945,63 @@
       "applies_to": "document"
     },
     {
+      "id": "icc.tags",
+      "group": "icc",
+      "title": "ICC profile tags",
+      "description": "Signatures of the tags an ICC profile holds.",
+      "value": "list",
+      "operators": [
+        "includes",
+        "excludes",
+        "count"
+      ],
+      "params": [
+        {
+          "name": "profile",
+          "type": "enum",
+          "enum": [
+            "object",
+            "output_intent",
+            "output_intent_pdfa",
+            "output_intent_pdfe"
+          ],
+          "default": "object"
+        }
+      ],
+      "standards": [
+        "ISO 15076-1 9.2"
+      ],
+      "applies_to": "document",
+      "notes": "Values are tag signatures such as desc, cprt, wtpt, bkpt, A2B0, A2B1, A2B2, B2A0, B2A1, B2A2, gamt, targ, kTRC, rXYZ."
+    },
+    {
+      "id": "icc.valid",
+      "group": "icc",
+      "title": "ICC profile is valid",
+      "description": "The ICC profile can be read and used for a conversion.",
+      "value": "bool",
+      "operators": [
+        "is"
+      ],
+      "params": [
+        {
+          "name": "profile",
+          "type": "enum",
+          "enum": [
+            "object",
+            "output_intent",
+            "output_intent_pdfa",
+            "output_intent_pdfe"
+          ],
+          "default": "object"
+        }
+      ],
+      "standards": [
+        "ISO 15076-1 7"
+      ],
+      "applies_to": "document"
+    },
+    {
       "id": "image.abbreviated_filter_names",
       "group": "image",
       "title": "Abbreviated names in inline images",
@@ -4164,7 +4396,7 @@
         "ISO 19593-1 5"
       ],
       "applies_to": "object",
-      "notes": "Value lists the step types of the object's layers. Problems are reported by layer.processing_step_problem."
+      "notes": "Value lists the step types of the object's layers, such as Structural/Cutting; a group alone (Structural) stands for all its types. Problems are reported by layer.processing_step_problem."
     },
     {
       "id": "layer.processing_step_problem",
@@ -4918,6 +5150,38 @@
       ],
       "applies_to": "document",
       "notes": "conformance is cxf-x-4, cxf-x-4a or cxf-x-4b."
+    },
+    {
+      "id": "output_intent.colour_entries",
+      "group": "output_intent",
+      "title": "Colour exchange entries",
+      "description": "Number of colours with measurement data in the PDF/X output intent, or of spot colours without it.",
+      "value": "count",
+      "operators": [
+        "<",
+        "<=",
+        "==",
+        "!=",
+        ">=",
+        ">",
+        "multiple_of"
+      ],
+      "params": [
+        {
+          "name": "which",
+          "type": "enum",
+          "enum": [
+            "present",
+            "missing"
+          ],
+          "default": "present"
+        }
+      ],
+      "standards": [
+        "ISO 17972-4",
+        "ISO 15930-9 6"
+      ],
+      "applies_to": "document"
     },
     {
       "id": "output_intent.count",
@@ -5822,6 +6086,86 @@
       "applies_to": "page"
     },
     {
+      "id": "page.wasted_operators",
+      "group": "page",
+      "title": "Operators without effect",
+      "description": "Share of the page content's operators, in percent, that change nothing: settings repeated or replaced before use, paths never painted, empty text objects.",
+      "value": "percent",
+      "operators": [
+        "<",
+        "<=",
+        "==",
+        "!=",
+        ">=",
+        ">",
+        "multiple_of"
+      ],
+      "params": [
+        {
+          "name": "operators",
+          "type": "enum",
+          "enum": [
+            "all",
+            "general_state",
+            "special_state",
+            "path",
+            "painting",
+            "clipping",
+            "text_object",
+            "text_state",
+            "text_position",
+            "text_showing",
+            "type3",
+            "colour",
+            "shading",
+            "inline_image",
+            "xobject",
+            "marked_content",
+            "compatibility"
+          ],
+          "default": "all"
+        }
+      ],
+      "standards": [
+        "Kura"
+      ],
+      "applies_to": "page"
+    },
+    {
+      "id": "page.looks_changed",
+      "group": "page",
+      "title": "Page looks different from the original",
+      "description": "Share of the page area, in percent, that looks different from the file before it was changed. Found only when the original is at hand.",
+      "value": "percent",
+      "operators": [
+        "<",
+        "<=",
+        "==",
+        "!=",
+        ">=",
+        ">",
+        "multiple_of"
+      ],
+      "params": [
+        {
+          "name": "tolerance",
+          "type": "percent",
+          "default": "6%",
+          "default_reason": "Kura default: smaller differences of a colour channel are not visible side by side."
+        },
+        {
+          "name": "sample_resolution",
+          "type": "resolution",
+          "default": "100ppi",
+          "default_reason": "Kura default: 100 ppi resolves details of about 0.25 mm."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ],
+      "applies_to": "page"
+    },
+    {
       "id": "page.user_unit",
       "group": "page",
       "title": "Page scaling (user unit)",
@@ -6168,7 +6512,7 @@
           "name": "area",
           "type": "text",
           "default_reason": "Empty: the whole page.",
-          "description": "Limit to a rectangle 'x y width height' in the box's coordinates."
+          "description": "Limit to a rectangle 'x y width height' in the box's coordinates; a width or height of 0 reaches to the edge."
         },
         {
           "name": "box",
@@ -6180,8 +6524,8 @@
             "trim",
             "art"
           ],
-          "default": "media",
-          "default_reason": "The whole sheet is examined unless a box is chosen."
+          "default": "crop",
+          "default_reason": "What lies outside the crop box is never printed."
         }
       ],
       "standards": [
@@ -6246,6 +6590,19 @@
           "default": false,
           "default_reason": "Off: every plate referenced counts.",
           "description": "Only plates that actually receive ink."
+        },
+        {
+          "name": "min_ink",
+          "type": "percent",
+          "default": "0%",
+          "description": "With non_empty: least ink amount."
+        },
+        {
+          "name": "min_area",
+          "type": "length",
+          "default": "1mm",
+          "default_reason": "Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored.",
+          "description": "With non_empty: the ink amount is measured over a square of this side."
         }
       ],
       "standards": [
@@ -6264,7 +6621,21 @@
       "operators": [
         "is"
       ],
-      "params": [],
+      "params": [
+        {
+          "name": "min_ink",
+          "type": "percent",
+          "default": "0%",
+          "description": "Least ink amount."
+        },
+        {
+          "name": "min_area",
+          "type": "length",
+          "default": "1mm",
+          "default_reason": "Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored.",
+          "description": "The ink amount is measured over a square of this side."
+        }
+      ],
       "standards": [
         "ISO 32000-2 8.6.6.4"
       ],
@@ -6398,7 +6769,7 @@
       "id": "print.uses_plates",
       "group": "print",
       "title": "Page prints on given plates",
-      "description": "The page puts ink on any of the listed plates (process names or spot names).",
+      "description": "Any one of the chosen plates receives more than the given ink amount, as rendered.",
       "value": "bool",
       "operators": [
         "is"
@@ -6407,7 +6778,21 @@
         {
           "name": "plates",
           "type": "list",
-          "required": true
+          "required": false,
+          "default_reason": "Needed when kind is 'listed'."
+        },
+        {
+          "name": "kind",
+          "type": "enum",
+          "enum": [
+            "listed",
+            "spot",
+            "process",
+            "all"
+          ],
+          "default": "listed",
+          "default_reason": "Only the plates named in the list count.",
+          "description": "Which plates count: those listed, or all of a kind."
         },
         {
           "name": "min_ink",
@@ -6418,7 +6803,20 @@
           "name": "ignore_white",
           "type": "bool",
           "default": true,
-          "default_reason": "White and None separations leave no ink."
+          "default_reason": "A white ink is an underprint, not a colour of the artwork."
+        },
+        {
+          "name": "min_area",
+          "type": "length",
+          "default": "1mm",
+          "default_reason": "Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored.",
+          "description": "The ink amount is measured over a square of this side."
+        },
+        {
+          "name": "sample_resolution",
+          "type": "resolution",
+          "default": "100ppi",
+          "default_reason": "Kura default: 100 ppi resolves details of about 0.25 mm, finer than ink-limit problems that matter on press."
         }
       ],
       "standards": [
@@ -6497,7 +6895,7 @@
       "id": "seal.state",
       "group": "seal",
       "title": "Kura check seal",
-      "description": "State of the seal Kura adds when it certifies that a file passed a check profile.",
+      "description": "State of the preflight certificate in the file: a signed ticket in the metadata, or the seal Kura adds.",
       "value": "enum",
       "operators": [
         "==",
@@ -6833,7 +7231,8 @@
             "language",
             "has_language",
             "language_valid",
-            "language_is_text_string"
+            "language_is_text_string",
+            "type_is_utf8"
           ],
           "default": "type"
         }
@@ -8108,13 +8507,33 @@
       "id": "bleed.generate",
       "group": "bleed",
       "title": "Generate bleed",
-      "description": "Extends content that touches the trim edge into the bleed by mirroring or stretching the edge, then sets the bleed box.",
+      "description": "Extends content that touches the trim edge into the bleed by mirroring or stretching the edge, in the inks of the page, then sets the bleed box.",
       "params": [
         {
           "name": "amount",
           "type": "length",
           "default": "3mm",
           "default_reason": "3 mm is what most printers ask for (Ghent Workgroup and common print practice)."
+        },
+        {
+          "name": "top",
+          "type": "length",
+          "description": "Bleed at the top, where it differs from the amount."
+        },
+        {
+          "name": "bottom",
+          "type": "length",
+          "description": "Bleed at the bottom, where it differs from the amount."
+        },
+        {
+          "name": "left",
+          "type": "length",
+          "description": "Bleed at the left side, where it differs from the amount."
+        },
+        {
+          "name": "right",
+          "type": "length",
+          "description": "Bleed at the right side, where it differs from the amount."
         },
         {
           "name": "method",
@@ -8146,13 +8565,13 @@
           "name": "destination",
           "type": "text",
           "required": true,
-          "description": "ICC profile name, file or 'output_intent'."
+          "description": "ICC profile name, file or 'output_intent' (the profile the document already names)."
         },
         {
           "name": "rules",
           "type": "list",
           "required": true,
-          "description": "Each rule: {objects, sources, action, intent}. objects: all, images, lossy_images, lossless_images, vector, text, shadings. sources: device_rgb, calibrated_rgb, device_cmyk, calibrated_cmyk, device_gray, calibrated_gray, lab, spot, registration. action: convert, keep, decalibrate, convert_alternate, decalibrate_and_convert, tag."
+          "description": "One rule a line, the first that fits an object wins: objects=, sources=, action=, intent=, destination=\"profile name\" (its own target), embed=source or none, min_text_size= and max_text_size= in points as seen on the page (drawn Type 3 letters have no size and never fit such a rule). objects: all, images, lossy_images, lossless_images, vector, text, shadings. sources: device_rgb, calibrated_rgb, device_cmyk, calibrated_cmyk, device_gray, calibrated_gray, lab, spot, registration. action: convert, keep, decalibrate, convert_alternate, decalibrate_and_convert, tag."
         },
         {
           "name": "embed",
@@ -8169,6 +8588,18 @@
           "type": "bool",
           "default": true,
           "default_reason": "Keeps black text and line art on the black plate (common print practice)."
+        },
+        {
+          "name": "keep_pure_black",
+          "type": "bool",
+          "default": false,
+          "description": "Pure black (100% K, RGB 0 0 0, gray 0) of text and drawings stays pure black in the target."
+        },
+        {
+          "name": "keep_primaries",
+          "type": "bool",
+          "default": false,
+          "description": "CMYK to CMYK: colours made of one, two or three inks keep to those inks, in the amounts that look closest."
         },
         {
           "name": "black_point_compensation",
@@ -8260,7 +8691,7 @@
       "id": "color.map",
       "group": "color",
       "title": "Replace colours",
-      "description": "Replaces one colour by another within a tolerance.",
+      "description": "Replaces one colour by another within a tolerance. In images, colours are replaced only when both are of the same kind, and a spot colour only gives its look.",
       "params": [
         {
           "name": "from",
@@ -8763,6 +9194,12 @@
           ]
         },
         {
+          "name": "only_unknown_intents",
+          "type": "bool",
+          "default": false,
+          "description": "Sets the rendering intent only where the file names one that PDF does not know."
+        },
+        {
           "name": "overprint_mode",
           "type": "enum",
           "enum": [
@@ -9104,13 +9541,41 @@
       "id": "ink.min_line_width",
       "group": "ink",
       "title": "Thicken hairlines",
-      "description": "Raises strokes thinner than the minimum to the minimum width.",
+      "description": "Gives lines that come out thinner than the minimum on the page the minimum width, in forms and patterns too.",
       "params": [
         {
           "name": "width",
           "type": "length",
           "default": "0.25pt",
           "default_reason": "0.25 pt prints reliably on most presses (common print practice)."
+        },
+        {
+          "name": "up_to",
+          "type": "length",
+          "default": "",
+          "default_reason": "Empty: every line thinner than the width.",
+          "description": "Only lines up to this width are changed."
+        },
+        {
+          "name": "fills",
+          "type": "bool",
+          "default": true,
+          "default_reason": "Many programs write rules as filled rectangles.",
+          "description": "Also widen filled shapes that are thin enough to be lines."
+        },
+        {
+          "name": "patterns",
+          "type": "bool",
+          "default": true,
+          "default_reason": "A hatch is printed like any other line.",
+          "description": "Also lines inside tiling patterns."
+        },
+        {
+          "name": "type3",
+          "type": "bool",
+          "default": false,
+          "default_reason": "Letters drawn as pictures would change their look.",
+          "description": "Also lines inside the letters of Type 3 fonts."
         },
         {
           "name": "only_where",
@@ -9176,6 +9641,17 @@
             "background"
           ],
           "default": "objects"
+        },
+        {
+          "name": "grow",
+          "type": "length",
+          "description": "Makes the white area larger than the artwork; a negative length makes it smaller."
+        },
+        {
+          "name": "white_areas",
+          "type": "bool",
+          "default": false,
+          "description": "Objects painted white get the white plate as well."
         },
         {
           "name": "objects",
@@ -9452,8 +9928,43 @@
       "id": "page.add_marks",
       "group": "page",
       "title": "Add printer's marks",
-      "description": "Adds crop and registration marks around the trim box, enlarging the media box if needed.",
+      "description": "Draws printer's marks around the trim box: trim and bleed marks, registration targets, colour bars and page information. The page grows where they need room.",
       "params": [
+        {
+          "name": "trim_marks",
+          "type": "bool",
+          "default": true,
+          "default_reason": "Every trimmed job needs them.",
+          "description": "Lines at the corners of the trimmed page."
+        },
+        {
+          "name": "bleed_marks",
+          "type": "bool",
+          "default": false,
+          "default_reason": "Only some printers ask for them.",
+          "description": "Shorter lines at the corners of the bleed, on pages that have one."
+        },
+        {
+          "name": "registration",
+          "type": "bool",
+          "default": true,
+          "default_reason": "Used to align the inks.",
+          "description": "A target in the middle of each side, in every ink."
+        },
+        {
+          "name": "colour_bars",
+          "type": "bool",
+          "default": false,
+          "default_reason": "Only for proofs and process control.",
+          "description": "Patches of every ink used on the page, their halftones and overprints."
+        },
+        {
+          "name": "page_info",
+          "type": "bool",
+          "default": false,
+          "default_reason": "Only when plates are sorted by hand.",
+          "description": "File name, page, date and the name of every ink, each in its own ink."
+        },
         {
           "name": "offset",
           "type": "length",
@@ -9478,6 +9989,12 @@
           "default": true
         },
         {
+          "name": "layer",
+          "type": "text",
+          "default_reason": "Empty: no layer.",
+          "description": "Name of a layer that holds the marks."
+        },
+        {
           "name": "only_where",
           "type": "list",
           "default_reason": "Empty: every page.",
@@ -9487,13 +10004,13 @@
       "standards": [
         "ISO 32000-2 14.11.3"
       ],
-      "notes": "Marks are drawn in the registration colour and tagged as printer's marks."
+      "notes": "Marks are upright as the page is seen, in a form XObject tagged as a page artifact; running the fix again replaces them. Sizes are on paper."
     },
     {
       "id": "page.crop_to",
       "group": "page",
       "title": "Crop to content",
-      "description": "Sets the crop box to the visible content or to everything that leaves ink.",
+      "description": "Crops pages to the objects on them (content) or to what is really visible (ink). Other page boxes that reach further are cut back.",
       "params": [
         {
           "name": "to",
@@ -9503,6 +10020,18 @@
             "ink"
           ],
           "default": "content"
+        },
+        {
+          "name": "margin",
+          "type": "length",
+          "default": "0mm",
+          "description": "Space to keep around the content."
+        },
+        {
+          "name": "resolution",
+          "type": "resolution",
+          "default": "150",
+          "description": "How finely the page is drawn to find what is visible."
         },
         {
           "name": "only_where",
@@ -9569,6 +10098,17 @@
           "type": "resolution",
           "default": "300ppi",
           "default_reason": "300 ppi is the usual print resolution for continuous-tone images."
+        },
+        {
+          "name": "color",
+          "type": "enum",
+          "enum": [
+            "auto",
+            "inks",
+            "rgb"
+          ],
+          "default": "auto",
+          "description": "inks keeps the page's CMYK and spot inks and prints overprint as it is set; auto uses inks unless the page also holds RGB and names no output profile."
         },
         {
           "name": "only_where",
@@ -9656,17 +10196,17 @@
       "id": "page.scale",
       "group": "page",
       "title": "Scale pages",
-      "description": "Scales pages proportionally to a target size, optionally only when they are larger, and can scale the content within an unchanged page.",
+      "description": "Scales pages to a target size, measured on the trim box; every page box is scaled along. Can also scale the content within an unchanged page.",
       "params": [
         {
           "name": "width",
           "type": "length",
-          "required": true
+          "default": "0mm"
         },
         {
           "name": "height",
           "type": "length",
-          "required": true
+          "default": "0mm"
         },
         {
           "name": "mode",
@@ -9681,6 +10221,31 @@
           "name": "only_if_larger",
           "type": "bool",
           "default": false
+        },
+        {
+          "name": "percent",
+          "type": "percent",
+          "default": "0%",
+          "description": "Scale by a percentage instead of to a size."
+        },
+        {
+          "name": "fit",
+          "type": "enum",
+          "enum": [
+            "inside",
+            "outside",
+            "white_space",
+            "cut",
+            "stretch"
+          ],
+          "default": "inside",
+          "description": "inside and outside keep the page's proportions; white_space and cut give every page exactly the target size, with the content fitted inside it or filling it; stretch changes the proportions."
+        },
+        {
+          "name": "turn_to_match",
+          "type": "bool",
+          "default": true,
+          "description": "Swap width and height for pages that lie the other way."
         },
         {
           "name": "only_where",
@@ -9756,6 +10321,12 @@
           "default": "always"
         },
         {
+          "name": "bleed_too",
+          "type": "bool",
+          "default": false,
+          "description": "With crop marks: also set the bleed box, from the bleed marks or to where the crop marks begin."
+        },
+        {
           "name": "only_where",
           "type": "list",
           "default_reason": "Empty: every page.",
@@ -9765,7 +10336,8 @@
       "standards": [
         "ISO 32000-2 14.11.2",
         "ISO 15930-7 6.2"
-      ]
+      ],
+      "notes": "Crop marks are lines at the four corners outside the page; pages without them are left alone."
     },
     {
       "id": "place.barcode",
@@ -10364,10 +10936,31 @@
       ]
     },
     {
+      "id": "spot.merge_names",
+      "group": "spot",
+      "title": "Merge spot colours that look the same",
+      "description": "Gives spot colours with different names and the same process look one name, so that they print on one plate. Varnish, white and die lines often share a look with another colour; leave them out of the file or rename them first.",
+      "params": [
+        {
+          "name": "prefer",
+          "type": "enum",
+          "enum": [
+            "first",
+            "most_used"
+          ],
+          "default": "first",
+          "description": "Which of the names stays."
+        }
+      ],
+      "standards": [
+        "Kura"
+      ]
+    },
+    {
       "id": "spot.normalise_names",
       "group": "spot",
       "title": "Normalise spot names",
-      "description": "Gives spot colours whose names differ only in case, spacing or suffix one common name.",
+      "description": "Gives spot colours whose names differ only in case, spacing or suffix one common name, and spells out short forms such as PMS.",
       "params": [
         {
           "name": "system",
@@ -10375,9 +10968,11 @@
           "enum": [
             "any",
             "pantone",
-            "hks"
+            "hks",
+            "others"
           ],
-          "default": "any"
+          "default": "any",
+          "description": "others leaves Pantone and HKS colours alone."
         }
       ],
       "standards": [
@@ -10536,7 +11131,51 @@
         {
           "name": "raster_resolution",
           "type": "resolution",
-          "default": "300ppi"
+          "default": "300ppi",
+          "description": "Resolution of the parts that become pictures."
+        },
+        {
+          "name": "gradient_resolution",
+          "type": "resolution",
+          "default": "",
+          "default_reason": "Empty: the same as raster_resolution.",
+          "description": "Resolution of see-through gradients with nothing else in them."
+        },
+        {
+          "name": "balance",
+          "type": "number",
+          "default": 100,
+          "description": "100 keeps as much as possible as text and drawings; lower values turn an object into a picture once it would fall into too many pieces; 0 makes one picture of the whole page."
+        },
+        {
+          "name": "clip_to_outlines",
+          "type": "bool",
+          "default": true,
+          "description": "Cuts pictures along the outline of the object they stand for; off, they are plain rectangles."
+        },
+        {
+          "name": "strokes_to_outlines",
+          "type": "bool",
+          "default": false,
+          "description": "Draws the lines on flattened pages as filled shapes, so that they all print equally thick."
+        },
+        {
+          "name": "text_to_outlines",
+          "type": "bool",
+          "default": false,
+          "description": "Draws the text on flattened pages as shapes."
+        },
+        {
+          "name": "keep_overprint",
+          "type": "bool",
+          "default": true,
+          "description": "Off: overprinting objects are worked into what lies under them as well."
+        },
+        {
+          "name": "only_where",
+          "type": "list",
+          "default_reason": "Empty: every page.",
+          "description": "Names of checks; the fix runs only on pages where one of them reported a hit."
         }
       ],
       "standards": [
@@ -10565,7 +11204,7 @@
       "id": "transparency.set_blend_space",
       "group": "transparency",
       "title": "Set page blending space",
-      "description": "Gives pages a transparency group with the chosen blending colour space.",
+      "description": "Sets the colour space in which transparent objects are blended, for pages and for groups inside them.",
       "params": [
         {
           "name": "space",
@@ -10574,10 +11213,29 @@
             "output_intent",
             "CMYK",
             "sRGB",
-            "Gray"
+            "Gray",
+            "DeviceCMYK",
+            "DeviceRGB",
+            "DeviceGray"
           ],
           "default": "output_intent",
           "default_reason": "The print condition's space is what PDF/X expects."
+        },
+        {
+          "name": "when",
+          "type": "enum",
+          "enum": [
+            "always",
+            "missing"
+          ],
+          "default": "always",
+          "description": "missing leaves groups alone that name a blending space already."
+        },
+        {
+          "name": "add_page_groups",
+          "type": "bool",
+          "default": true,
+          "description": "Also gives pages without a transparency group one."
         },
         {
           "name": "only_where",
@@ -11324,6 +11982,12 @@
           "type": "bool",
           "default": false,
           "description": "Insert copies of the page instead of empty ones."
+        },
+        {
+          "name": "annotations",
+          "type": "bool",
+          "default": true,
+          "description": "Copies bring the page's annotations along; form fields never."
         }
       ],
       "standards": [
@@ -11702,6 +12366,12 @@
           "type": "bool",
           "default": true,
           "description": "Leave characters alone that show a stand-in shape now."
+        },
+        {
+          "name": "unnamed_codes",
+          "type": "bool",
+          "default": false,
+          "description": "Also remove tabs, line ends and other codes that stand for no character in the font."
         }
       ],
       "standards": [

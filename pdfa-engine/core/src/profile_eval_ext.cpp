@@ -1767,6 +1767,17 @@ int evalLayerMembership(const PfAtom& a, const Subject& s, const Events& ev, boo
   return compare(Value(layers), a);
 }
 
+int evalColourEntries(const PfAtom& a, const Subject&, const Events& ev, bool&) {
+  std::vector<QPDFObjectHandle> ois = outputIntents(ev, "/GTS_PDFX");
+  QPDFObjectHandle sd = ois.empty() ? QPDFObjectHandle() : ois.front().getKey("/SpectralData");
+  std::set<std::string> have;
+  for (const std::string& k : sd.isDictionary() ? sd.getKeys() : std::set<std::string>()) have.insert(k.substr(1));
+  if (param(a, "which") == "present") return compare(Value(static_cast<int>(have.size())), a);
+  int missing = 0;
+  for (const std::string& s : std::set<std::string>(ev.spotPlates.begin(), ev.spotPlates.end())) missing += have.count(s) ? 0 : 1;
+  return compare(Value(missing), a);
+}
+
 int evalColourExchange(const PfAtom& a, const Subject&, const Events& ev, bool&) {
   const std::string& prop = param(a, "property");
   std::vector<QPDFObjectHandle> xois = outputIntents(ev, "/GTS_PDFX");
@@ -2295,6 +2306,7 @@ void registerExtChecks(CheckTable& t) {
   t.add("einvoice.relationship_valid", evalInvoiceRelationship);
   t.add("einvoice.valid", evalInvoiceValid);
   t.add("layer.membership", evalLayerMembership);
+  t.add("output_intent.colour_entries", evalColourEntries);
   t.add("output_intent.colour_exchange", evalColourExchange);
   t.add("print.mixing_hints", evalMixingHints);
   t.add("scope.every", evalEvery);

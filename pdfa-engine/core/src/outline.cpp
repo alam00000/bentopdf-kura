@@ -458,6 +458,19 @@ struct GlyphEmitter {
 
   double curX = 0, curY = 0;
 };
+}
+
+bool glyphOutline(FT_Face face, unsigned gid, double x, double y, double scale, std::string& out) {
+  if (FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) != 0 || face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return false;
+  Mat place;
+  place.e = x;
+  place.f = y;
+  GlyphEmitter em{out, place, scale, 1, 3};
+  FT_Outline_Funcs funcs{GlyphEmitter::moveTo, GlyphEmitter::lineTo, GlyphEmitter::conicTo, GlyphEmitter::cubicTo, 0, 0};
+  return FT_Outline_Decompose(&face->glyph->outline, &funcs, &em) == 0;
+}
+
+namespace {
 
 struct OutlineFilter : public QPDFObjectHandle::TokenFilter {
   OutlineFilter(const std::map<std::string, std::shared_ptr<OutFont>>& fonts, int& runs,

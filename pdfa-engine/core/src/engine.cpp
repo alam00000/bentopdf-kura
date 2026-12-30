@@ -1,6 +1,7 @@
 #include <qpdf/Buffer.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/Pl_Discard.hh>
 #include <qpdf/QPDFWriter.hh>
 
 #include <cstdio>
@@ -157,7 +158,25 @@ void applyVersionCompat(Ctx& ctx, const std::string& version) {
   if (images16) ctx.issue("VERSION_IMAGES_REDUCED", "reduced " + std::to_string(images16) + " 16-bit image(s) to 8 bits (16-bit images need PDF 1.5)", true);
 }
 
+void keepPredictedImages(Ctx& ctx) {
+  for (QPDFObjectHandle o : ctx.pdf.getAllObjects()) {
+    if (!o.isStream() || !nameIs(o.getDict().getKey("/Subtype"), "/Image")) continue;
+    QPDFObjectHandle f = o.getDict().getKey("/Filter"), p = o.getDict().getKey("/DecodeParms");
+    if (f.isArray() && f.getArrayNItems() == 1) f = f.getArrayItem(0);
+    if (p.isArray() && p.getArrayNItems() == 1) p = p.getArrayItem(0);
+    if (!nameIs(f, "/FlateDecode") || !p.isDictionary() || !p.getKey("/Predictor").isInteger() ||
+        p.getKey("/Predictor").getIntValue() < 2 || !o.getFilterOnWrite())
+      continue;
+    Pl_Discard discard;
+    try {
+      if (o.pipeStreamData(&discard, nullptr, 0, qpdf_dl_generalized, true, false)) o.setFilterOnWrite(false);
+    } catch (...) {
+    }
+  }
+}
+
 void serialize(Ctx& ctx) {
+  keepPredictedImages(ctx);
   QPDFWriter w(ctx.pdf);
   const bool signing = static_cast<bool>(ctx.opt.signDocument);
   w.setOutputMemory();
@@ -561,6 +580,11 @@ Result convertOnce(const unsigned char* data, std::size_t size, const Options& o
                    std::chrono::duration<double>(now - tmark).count());
       tmark = now;
     };
+    if (!opt.inventory.empty()) {
+      passInventory(ctx);
+      res.ok = res.errorCode.empty();
+      return res;
+    }
     if (opt.analyze) passAnalyze(ctx);
     if (!opt.preflightProfile.empty()) passProfile(ctx, data, size);
     if (!opt.profileFixOps.empty() && !opt.verifyOnly) passProfileFixups(ctx);
@@ -648,7 +672,9 @@ Result convertOnce(const unsigned char* data, std::size_t size, const Options& o
       }
     }
     for (Issue& i : res.issues) {
-      if (!i.severity) i.severity = issueSeverity(i.code);
+      bool violated = opt.verifyOnly && i.fixed && !issueIsNormalization(i.code);
+      if (violated) i.severity = 3;
+      else if (!i.severity) i.severity = issueSeverity(i.code);
     }
     for (Issue& i : res.analysis) {
       if (!i.severity) i.severity = issueSeverity(i.code);

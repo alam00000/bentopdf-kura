@@ -207,43 +207,6 @@ std::string encodeJpx(const std::string& px, int w, int h, int comps, int qualit
   return out;
 }
 
-std::string predicted(const std::string& px, size_t row, int bpp) {
-  std::string out;
-  size_t rows = row ? px.size() / row : 0;
-  out.reserve(px.size() + rows);
-  std::string best, trial(row, '\0');
-  for (size_t y = 0; y < rows; ++y) {
-    const unsigned char* cur = reinterpret_cast<const unsigned char*>(px.data()) + y * row;
-    const unsigned char* up = y ? cur - row : nullptr;
-    long bestCost = -1;
-    int bestKind = 0;
-    for (int kind : {0, 1, 2, 4}) {
-      long cost = 0;
-      for (size_t i = 0; i < row; ++i) {
-        int a = i >= static_cast<size_t>(bpp) ? cur[i - bpp] : 0, b = up ? up[i] : 0, c = up && i >= static_cast<size_t>(bpp) ? up[i - bpp] : 0;
-        int guess = 0;
-        if (kind == 1) guess = a;
-        if (kind == 2) guess = b;
-        if (kind == 4) {
-          int p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
-          guess = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-        }
-        signed char v = static_cast<signed char>(cur[i] - guess);
-        trial[i] = static_cast<char>(v);
-        cost += std::abs(static_cast<int>(v));
-      }
-      if (bestCost < 0 || cost < bestCost) {
-        bestCost = cost;
-        bestKind = kind;
-        best = trial;
-      }
-    }
-    out += static_cast<char>(bestKind);
-    out += best;
-  }
-  return out;
-}
-
 int intOf(Obj d, const char* key, int none = 0) { return d.getKey(key).isInteger() ? static_cast<int>(d.getKey(key).getIntValue()) : none; }
 bool isStencil(Obj d) { return d.getKey("/ImageMask").isBool() && d.getKey("/ImageMask").getBoolValue(); }
 bool familyIs(Obj cs, const char* a, const char* b = "") {
@@ -255,6 +218,22 @@ bool isBitmap(Obj d) {
   std::string f = lastFilter(d);
   return isStencil(d) || f == "/JBIG2Decode" || f == "/CCITTFaxDecode" || f == "/CCF" || (f != "/JPXDecode" && intOf(d, "/BitsPerComponent", 8) == 1 && familyIs(d.getKey("/ColorSpace"), "/DeviceGray", "/CalGray")) ||
          (f != "/JPXDecode" && intOf(d, "/BitsPerComponent", 8) == 1 && !isIndexed(d));
+}
+
+int channelsOf(Obj image) {
+  Obj d = image.getDict(), cs = d.getKey("/ColorSpace");
+  if (isIndexed(d)) cs = cs.getArrayItem(1);
+  if (cs.isNull() && lastFilter(d) == "/JPXDecode") {
+    try {
+      auto buf = image.getStreamData(qpdf_dl_generalized);
+      return jpxChannels(std::string(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize())) < 3 ? 1 : 3;
+    } catch (...) {
+      return 3;
+    }
+  }
+  bool gray = familyIs(cs, "/DeviceGray", "/CalGray") || familyIs(cs, "/Separation") ||
+              (familyIs(cs, "/ICCBased") && cs.getArrayItem(1).isStream() && numOf(cs.getArrayItem(1).getDict().getKey("/N"), 3) == 1);
+  return gray ? 1 : 3;
 }
 
 std::string kindOf(Obj d, int comps) { return isBitmap(d) ? "bitmap" : comps == 1 ? "grey" : "colour"; }
@@ -373,6 +352,7 @@ bool writePixels(Obj image, const std::string& px, int w, int h, int comps, cons
     p.replaceKey("/Columns", Obj::newInteger(w));
   }
   image.replaceStreamData(data, Obj::newName(filter), p);
+  image.setFilterOnWrite(!parms);
   if (!parms) d.removeKey("/DecodeParms");
   d.replaceKey("/Width", Obj::newInteger(w));
   d.replaceKey("/Height", Obj::newInteger(h));
@@ -586,9 +566,9 @@ bool resizeOne(Ctx& ctx, Obj image, double scale, const std::string& method, con
     writeBits(image, grayToBits(gray, nw, nh), nw, nh, keep ? codecOf(d) : codec);
     return true;
   }
-  if (d.getKey("/Mask").isArray()) return false;
   RawImage img;
   if (!readPixels(image, img)) return false;
+  cutoutToStencil(ctx, image);
   std::string small = resample(img.samples, w, h, img.comps, nw, nh, method);
   return writePixels(image, small, nw, nh, img.comps, keep ? codecOf(d) : codec, quality);
 }
@@ -606,32 +586,25 @@ int resizeImages(Ctx& ctx, const std::set<int>& pages, const Resolution& r, int&
   for (auto& kv : placedImages(ctx, pages, 0, "none")) {
     Placed& p = kv.second;
     if (p.w <= 0.01 || p.h <= 0.01) continue;
-    auto one = [&](Obj image) {
+    auto one = [&](Obj image, bool mask) {
       Obj d = image.getDict();
       int w = intOf(d, "/Width"), h = intOf(d, "/Height");
-      if (w <= 0 || h <= 0) return;
+      if (w <= 0 || h <= 0) return true;
+      if (!mask && (!kindWanted(r.kind, kindOf(d, isBitmap(d) ? 1 : channelsOf(image))) || (r.up && isBitmap(d) && r.kind.empty()))) return false;
       double ppi = std::max(w * 72.0 / p.w, h * 72.0 / p.h);
-      if (r.up ? ppi >= r.limit : ppi <= r.limit) return;
-      int comps = 1;
-      if (!isBitmap(d)) {
-        Obj cs = d.getKey("/ColorSpace");
-        if (isIndexed(d)) cs = cs.getArrayItem(1);
-        bool gray = familyIs(cs, "/DeviceGray", "/CalGray") || familyIs(cs, "/Separation") ||
-                    (familyIs(cs, "/ICCBased") && cs.getArrayItem(1).isStream() && numOf(cs.getArrayItem(1).getDict().getKey("/N"), 3) == 1);
-        comps = gray ? 1 : 3;
-      }
-      if (!kindWanted(r.kind, kindOf(d, comps)) || (r.up && isBitmap(d) && r.kind.empty())) return;
+      if (r.up ? ppi >= r.limit : ppi <= r.limit) return true;
       if (d.getKey("/SMask").isStream() && d.getKey("/SMask").getDict().hasKey("/Matte")) {
         ++stuck;
-        return;
+        return true;
       }
-      if (resizeOne(ctx, image, r.target / ppi, r.method, r.codec, r.quality)) ++n;
+      if (resizeOne(ctx, image, r.target / ppi, r.method, mask ? "keep" : r.codec, r.quality)) ++n;
       else ++stuck;
+      return true;
     };
-    one(p.image);
+    if (!one(p.image, false)) continue;
     for (const char* k : {"/SMask", "/Mask"}) {
       Obj m = p.image.getDict().getKey(k);
-      if (m.isStream() && !m.getDict().hasKey("/Matte") && masksDone.insert(m.getObjGen()).second) one(m);
+      if (m.isStream() && !m.getDict().hasKey("/Matte") && masksDone.insert(m.getObjGen()).second) one(m, true);
     }
   }
   return n;
@@ -675,13 +648,19 @@ bool fixImageRecompress(const FixupCtx& f) {
   if (wanted.empty()) wanted = "jpeg";
   int n = 0, stuck = 0;
   std::vector<Obj> images = allImages(f.ctx);
-  std::set<QPDFObjGen> wantedImages;
+  std::set<QPDFObjGen> wantedImages, masks;
+  for (Obj image : images) {
+    for (const char* k : {"/SMask", "/Mask"}) {
+      if (image.getDict().getKey(k).isStream()) masks.insert(image.getDict().getKey(k).getObjGen());
+    }
+  }
   if (f.pages.size() != static_cast<size_t>(f.pageCount))
     for (auto& kv : placedImages(f.ctx, pagesOf(f), 0, "none")) wantedImages.insert(kv.first);
   for (Obj image : images) {
     if (f.pages.size() != static_cast<size_t>(f.pageCount) && !wantedImages.count(image.getObjGen())) continue;
     Obj d = image.getDict();
     std::string have = codecOf(d), codec = wanted;
+    if (masks.count(image.getObjGen()) && (codec == "jpeg" || codec == "jpeg2000") && have == "zip") continue;
     if (!only.empty() && only != "any" && only != have) continue;
     if (isBitmap(d)) {
       if (!kindWanted(kind, "bitmap") || (codec != "ccitt_g4" && codec != "zip" && codec != "lossless") || (codec == have)) continue;
@@ -704,11 +683,6 @@ bool fixImageRecompress(const FixupCtx& f) {
       lzw = flt == "/LZWDecode" || flt == "/LZW" || flt == "/RunLengthDecode" || flt == "/RL" || flt.empty();
       if (!lzw) continue;
     }
-    if (d.getKey("/Mask").isArray() && (codec != "zip" || isIndexed(d) || intOf(d, "/BitsPerComponent", 8) != 8)) {
-      if (codec != "zip") continue;
-      ++stuck;
-      continue;
-    }
     if (codec == "jpeg" && isIndexed(d) && only.empty()) continue;
     RawImage img;
     if (!readPixels(image, img)) {
@@ -717,12 +691,13 @@ bool fixImageRecompress(const FixupCtx& f) {
     }
     if (!kindWanted(kind, kindOf(d, img.comps))) continue;
     if (codec != "zip" && ((img.comps != 1 && img.comps != 3 && img.comps != 4) || std::min(img.width, img.height) < 8)) continue;
-    if (codec == have) {
+    if (codec == have || have == "zip") {
       std::string trial = codec == "jpeg" ? (img.comps == 4 ? encodeCmykJpeg(img.samples, img.width, img.height, qualityOf(f))
                                                             : encodeJpeg(img.samples, img.width, img.height, img.comps, qualityOf(f)))
                                           : encodeJpx(img.samples, img.width, img.height, img.comps, qualityOf(f));
       if (trial.empty() || trial.size() >= rawSize(image)) continue;
     }
+    cutoutToStencil(f.ctx, image);
     if (writePixels(image, img.samples, img.width, img.height, img.comps, codec, qualityOf(f))) ++n;
   }
   static const std::map<std::string, std::string> names = {
@@ -776,18 +751,35 @@ bool fixImageExpandIndexed(const FixupCtx& f) {
   return true;
 }
 
-bool fixImageHardMask(const FixupCtx& f) {
-  int n = 0, removed = 0;
+bool oneBitMask(Obj sm) {
+  Obj md = sm.getDict(), f = md.getKey("/Filter"), dec = md.getKey("/Decode");
+  if (f.isArray() && f.getArrayNItems()) f = f.getArrayItem(f.getArrayNItems() - 1);
+  if (intOf(md, "/BitsPerComponent") != 1 && !nameIs(f, "/JBIG2Decode")) return false;
+  if (!dec.isArray()) return true;
+  if (dec.getArrayNItems() != 2) return false;
+  double a = numOf(dec.getArrayItem(0), 0), b = numOf(dec.getArrayItem(1), 1);
+  return (a == 0 && b == 1) || (a == 1 && b == 0);
+}
+
+void hardenSoftMasks(Ctx& ctx, int& replaced, int& removed) {
   std::map<QPDFObjGen, Obj> made;
-  for (Obj image : allImages(f.ctx)) {
+  for (Obj image : allImages(ctx)) {
     Obj d = image.getDict();
     Obj sm = d.getKey("/SMask");
-    if (!sm.isStream() || d.hasKey("/Mask") || sm.getDict().hasKey("/Matte")) continue;
+    if (!sm.isStream()) continue;
     auto it = made.find(sm.getObjGen());
     if (it == made.end()) {
       Obj mask = Obj::newNull();
       RawImage img;
-      if (readPixels(sm, img) && img.comps == 1) {
+      if (oneBitMask(sm)) {
+        mask = sm.copyStream();
+        Obj md = mask.getDict(), dec = md.getKey("/Decode");
+        bool flipped = dec.isArray() && numOf(dec.getArrayItem(0), 0) == 1;
+        for (const char* k : {"/ColorSpace", "/Matte", "/Decode", "/Intent"}) md.removeKey(k);
+        if (!flipped) md.replaceKey("/Decode", Obj::parse("[1 0]"));
+        md.replaceKey("/ImageMask", Obj::newBool(true));
+        md.replaceKey("/BitsPerComponent", Obj::newInteger(1));
+      } else if (readPixels(sm, img) && img.comps == 1) {
         size_t clear = 0, solid = 0;
         for (char c : img.samples) {
           unsigned char v = static_cast<unsigned char>(c);
@@ -797,29 +789,34 @@ bool fixImageHardMask(const FixupCtx& f) {
         if (solid == img.samples.size()) {
           mask = Obj::newBool(true);
         } else if (clear + solid == img.samples.size()) {
-          std::string px = img.samples;
-          for (char& c : px) c = static_cast<char>(255 - static_cast<unsigned char>(c));
-          mask = Obj::newStream(&f.ctx.pdf, "");
+          for (char& c : img.samples) c = static_cast<char>(255 - static_cast<unsigned char>(c));
+          mask = Obj::newStream(&ctx.pdf, "");
           Obj md = mask.getDict();
           md.replaceKey("/Type", Obj::newName("/XObject"));
           md.replaceKey("/Subtype", Obj::newName("/Image"));
           md.replaceKey("/ImageMask", Obj::newBool(true));
           md.replaceKey("/BitsPerComponent", Obj::newInteger(1));
-          writeBits(mask, grayToBits(px, img.width, img.height), img.width, img.height, "ccitt_g4");
-          mask = f.ctx.pdf.makeIndirectObject(mask);
+          writeBits(mask, grayToBits(img.samples, img.width, img.height), img.width, img.height, "ccitt_g4");
+          mask = ctx.pdf.makeIndirectObject(mask);
         }
       }
       it = made.emplace(sm.getObjGen(), mask).first;
     }
     if (it->second.isNull()) continue;
     d.removeKey("/SMask");
+    d.removeKey("/Mask");
     if (it->second.isStream()) {
       d.replaceKey("/Mask", it->second);
-      ++n;
+      ++replaced;
     } else {
       ++removed;
     }
   }
+}
+
+bool fixImageHardMask(const FixupCtx& f) {
+  int n = 0, removed = 0;
+  hardenSoftMasks(f.ctx, n, removed);
   if (n) f.note("replaced the soft masks of " + imagesText(n) + " by plain masks; nothing in them was half transparent");
   if (removed) f.note("removed soft masks that hid nothing from " + imagesText(removed));
   if (!n && !removed) f.fail("every soft mask is really transparent");
@@ -972,6 +969,8 @@ void passImageResolution(Ctx& ctx) {
               true);
   }
 }
+
+void softMasksToStencils(Ctx& ctx, int& replaced, int& removed) { hardenSoftMasks(ctx, replaced, removed); }
 
 FixFn findImageFix(const std::string& id) {
   static const std::map<std::string, FixFn> table = {

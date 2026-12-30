@@ -14,6 +14,7 @@
 #include <set>
 #include <vector>
 
+#include "assets/fonts_data.hh"
 #include "fonts_ft.hh"
 #include "util.hh"
 
@@ -718,6 +719,66 @@ bool loadWorldFontFromFolder(const std::string& folder, const std::string& name,
   if (!in) return false;
   bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   return bytes.size() > 64;
+}
+
+double drawnText(Ctx& ctx, const std::string& utf8, double size, std::string& path) {
+  WorldCache cache;
+  auto plain = std::make_shared<WFont>();
+  std::shared_ptr<WFont> wide;
+  auto hang = [&](WFont& f, const void* data, size_t size) {
+    if (FT_New_Memory_Face(cache.lib.lib, static_cast<const FT_Byte*>(data), static_cast<FT_Long>(size), 0, &f.face) != 0) return;
+    f.blob = hb_blob_create(static_cast<const char*>(data), static_cast<unsigned>(size), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+    f.hbFace = hb_face_create(f.blob, 0);
+    f.hbFont = hb_font_create(f.hbFace);
+  };
+  for (unsigned i = 0; i < kFontAssetCount; ++i) {
+    std::string key = kFontAssets[i].key;
+    if (!plain->face && key == "sans:ttf") hang(*plain, kFontAssets[i].data, kFontAssets[i].len);
+  }
+  std::vector<uint32_t> text;
+  for (size_t i = 0; i < utf8.size();) {
+    unsigned char c = static_cast<unsigned char>(utf8[i]);
+    int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    uint32_t cp = more == 3 ? c & 7u : more == 2 ? c & 15u : more == 1 ? c & 31u : c;
+    for (++i; more > 0 && i < utf8.size() && (static_cast<unsigned char>(utf8[i]) & 0xC0) == 0x80; ++i, --more) {
+      cp = (cp << 6) | (static_cast<unsigned char>(utf8[i]) & 0x3F);
+    }
+    text.push_back(cp);
+  }
+  double x = 0;
+  for (size_t from = 0; from < text.size();) {
+    auto pick = [&](uint32_t cp) {
+      if (plain->face && plain->gidFor(cp)) return plain;
+      std::shared_ptr<WFont> f = fontFor(ctx, cache, cp, false, false);
+      if (f || !ctx.opt.loadFont) return f;
+      if (!wide) {
+        wide = std::make_shared<WFont>();
+        std::string name;
+        if (ctx.opt.loadFont("ArialUnicodeMS", name, wide->data)) hang(*wide, wide->data.data(), wide->data.size());
+      }
+      return wide->face && wide->gidFor(cp) ? wide : nullptr;
+    };
+    std::shared_ptr<WFont> font = pick(text[from]);
+    size_t to = from + 1;
+    while (to < text.size() && (blankChar(text[to]) || pick(text[to]) == font)) ++to;
+    if (font && font->hbFont && font->face->units_per_EM) {
+      double scale = size / font->face->units_per_EM;
+      hb_buffer_t* buf = hb_buffer_create();
+      hb_buffer_add_codepoints(buf, text.data() + from, static_cast<int>(to - from), 0, -1);
+      hb_buffer_guess_segment_properties(buf);
+      hb_shape(font->hbFont, buf, nullptr, 0);
+      unsigned n = 0;
+      const hb_glyph_info_t* glyphs = hb_buffer_get_glyph_infos(buf, &n);
+      const hb_glyph_position_t* places = hb_buffer_get_glyph_positions(buf, &n);
+      for (unsigned i = 0; i < n; ++i) {
+        glyphOutline(font->face, glyphs[i].codepoint, x + places[i].x_offset * scale, places[i].y_offset * scale, scale, path);
+        x += places[i].x_advance * scale;
+      }
+      hb_buffer_destroy(buf);
+    }
+    from = to;
+  }
+  return x;
 }
 
 bool embedWorldSubstitute(Ctx& ctx, QPDFObjectHandle font) {

@@ -68,6 +68,13 @@ typedef struct {
   const char* page_range;   /* keep findings on these pages only, e.g. "1-3,7" */
   const char* input_name;   /* file name offered to the profile's variables */
   int visible_layers_only;  /* checks skip objects on hidden layers */
+  const unsigned char* original_pdf;  /* the file before it was changed, for checks that compare with it */
+  size_t original_pdf_len;
+  const char* original_password;
+  const char* inventory;  /* "all" or a comma-separated list of colors, fonts, images, patterns, gradients,
+                             forms, transparency, metadata: list what the pages use instead of checking;
+                             the report gets "inventory", the PDF holds one or more pictures for each item */
+  int inventory_min_pixels;  /* leave out images with fewer pixels than this in either direction */
 } kura_options;
 
 /* A finding.  severity: 1 info, 2 warning, 3 error.  pages are 1-based; an

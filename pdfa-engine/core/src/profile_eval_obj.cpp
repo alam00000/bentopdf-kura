@@ -1,4 +1,6 @@
 #include <lcms2.h>
+#include <lcms2_plugin.h>
+#include <qpdf/Pl_Discard.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFCryptoProvider.hh>
 
@@ -21,6 +23,8 @@
 #include "images.hh"
 #include "profile_eval.hh"
 #include "profile_ext.hh"
+#include "passes.hh"
+#include "profile_spatial.hh"
 #include "util.hh"
 
 namespace pdfa {
@@ -802,6 +806,11 @@ int evAnnotationEntry(const PfAtom& a, const Subject& s, const Events& ev, bool&
   return compare(v, a);
 }
 
+int evAnnotationOpacity(const PfAtom& a, const Subject& s, const Events&, bool&) {
+  if (!s.annot || !s.annot->obj.isDictionary()) return 0;
+  return compare(Value(numOf(s.annot->obj.getKey("/CA"), 1) * 100.0), a);
+}
+
 int evAnnotationFlags(const PfAtom& a, const Subject& s, const Events&, bool&) {
   if (!s.annot || !s.annot->obj.isDictionary()) return 0;
   QPDFObjectHandle f = s.annot->obj.getKey("/F");
@@ -1183,6 +1192,22 @@ int evDocumentCreatedByPrintDriver(const PfAtom& a, const Subject&, const Events
   bool drv = pr.find("pdfwriter") != std::string::npos || pr.find("print to pdf") != std::string::npos ||
              pr.find("pdf printer") != std::string::npos || pr.find("pdffactory") != std::string::npos;
   return compare(Value(drv), a);
+}
+
+int evDocumentStreamsReadable(const PfAtom& a, const Subject&, const Events& ev, bool&) {
+  bool good = true;
+  for (QPDFObjectHandle o : allObjects(ev)) {
+    if (!good) break;
+    if (!o.isStream()) continue;
+    try {
+      Pl_Discard out;
+      bool filtered = false;
+      good = o.pipeStreamData(&out, &filtered, 0, qpdf_dl_all, true, false);
+    } catch (...) {
+      good = false;
+    }
+  }
+  return compare(Value(good), a);
 }
 
 int evDocumentDamaged(const PfAtom& a, const Subject&, const Events& ev, bool&) { return compare(Value(ev.damaged), a); }
@@ -1630,6 +1655,12 @@ int evFontMetric(const PfAtom& a, const Subject& s, const Events& ev, bool&) {
   } else if (bboxIdx.count(m)) {
     QPDFObjectHandle bb = fp.desc.isDictionary() ? fp.desc.getKey("/FontBBox") : fp.d.getKey("/FontBBox");
     if (bb.isArray() && bb.getArrayNItems() == 4) v = Value(numOf(bb.getArrayItem(bboxIdx.at(m)), 0));
+  } else if (m == "cmap_tables") {
+    int count = 0;
+    if (f.fontProgram.compare(0, 4, "OTTO") == 0 || nameOf(fp.d.getKey("/Subtype")) == "/TrueType" || (fp.desc.isDictionary() && fp.desc.getKey("/FontFile2").isStream())) {
+      sfntHasCmap(f.fontProgram, 3, 1, count);
+      if (!f.fontProgram.empty()) v = Value(count);
+    }
   } else if (m == "largest_cid") {
     std::string enc = nameOf(fp.d.getKey("/Encoding"));
     if (f.cid && (enc == "/Identity-H" || enc == "/Identity-V")) {
@@ -2147,17 +2178,32 @@ std::string oiSubtype(const std::string& which) {
   return "/GTS_PDFX";
 }
 
-std::vector<std::string> iccProfiles(const Events& ev, const std::string& which) {
+std::vector<std::string> iccProfiles(const Events& ev, const std::string& which, bool damaged = false) {
   std::vector<std::string> out;
   if (which != "object") {
     std::vector<QPDFObjectHandle> ois = outputIntents(ev.root, oiSubtype(which));
     std::string b = ois.empty() ? std::string() : streamBytes(ois.front().getKey("/DestOutputProfile"));
-    if (b.size() >= 128) out.push_back(b);
+    if (b.size() >= 128 || (damaged && !ois.empty() && ois.front().getKey("/DestOutputProfile").isStream())) out.push_back(b);
     return out;
   }
   std::set<QPDFObjGen> skip = outputProfileObjs(ev);
-  for (QPDFObjectHandle o : allObjects(ev)) {
+  std::set<QPDFObjGen> named;
+  std::vector<QPDFObjectHandle> objects = allObjects(ev);
+  for (QPDFObjectHandle o : damaged ? objects : std::vector<QPDFObjectHandle>()) {
+    if (o.isArray() && o.getArrayNItems() == 2 && nameIs(o.getArrayItem(0), "/ICCBased")) named.insert(o.getArrayItem(1).getObjGen());
+    QPDFObjectHandle cs = o.isDictionary() ? o.getKey("/ColorSpace") : o.isStream() ? o.getDict().getKey("/ColorSpace") : QPDFObjectHandle();
+    if (cs.isArray() && cs.getArrayNItems() == 2 && nameIs(cs.getArrayItem(0), "/ICCBased")) named.insert(cs.getArrayItem(1).getObjGen());
+    for (const std::string& k : cs.isDictionary() ? cs.getKeys() : std::set<std::string>()) {
+      QPDFObjectHandle c = cs.getKey(k);
+      if (c.isArray() && c.getArrayNItems() == 2 && nameIs(c.getArrayItem(0), "/ICCBased")) named.insert(c.getArrayItem(1).getObjGen());
+    }
+  }
+  for (QPDFObjectHandle o : objects) {
     if (!o.isStream() || skip.count(o.getObjGen())) continue;
+    if (named.count(o.getObjGen())) {
+      out.push_back(streamBytes(o));
+      continue;
+    }
     QPDFObjectHandle d = o.getDict();
     if (!d.getKey("/N").isInteger() || d.hasKey("/Subtype") || d.hasKey("/Type")) continue;
     std::string b = streamBytes(o);
@@ -2183,6 +2229,46 @@ int evIccMatchesOutputIntent(const PfAtom& a, const Subject&, const Events& ev, 
     if (cmp == "device_class" && pr.compare(12, 4, o, 12, 4) == 0) any = true;
   }
   return compare(Value(any), a);
+}
+
+bool profileValid(const std::string& p) {
+  if (p.size() < 132 || p.compare(36, 4, "acsp") != 0) return false;
+  cmsHPROFILE h = cmsOpenProfileFromMem(p.data(), static_cast<cmsUInt32Number>(p.size()));
+  if (!h) return false;
+  cmsHPROFILE lab = cmsCreateLab4Profile(nullptr);
+  cmsColorSpaceSignature space = cmsGetColorSpace(h);
+  cmsUInt32Number type = COLORSPACE_SH(static_cast<cmsUInt32Number>(_cmsLCMScolorSpace(space))) |
+                         CHANNELS_SH(cmsChannelsOf(space)) | BYTES_SH(1);
+  cmsHTRANSFORM t = lab ? cmsCreateTransform(h, type, lab, TYPE_Lab_DBL, INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_NOOPTIMIZE) : nullptr;
+  if (t) cmsDeleteTransform(t);
+  if (lab) cmsCloseProfile(lab);
+  cmsCloseProfile(h);
+  return t != nullptr;
+}
+
+int evIccValid(const PfAtom& a, const Subject&, const Events& ev, bool&) {
+  std::vector<Value> vs;
+  for (const std::string& p : iccProfiles(ev, param(a, "profile"), true)) vs.push_back(Value(profileValid(p)));
+  return each(vs, a);
+}
+
+int evIccTags(const PfAtom& a, const Subject&, const Events& ev, bool&) {
+  std::vector<Value> vs;
+  for (const std::string& p : iccProfiles(ev, param(a, "profile"))) {
+    auto u32 = [&](size_t o) {
+      uint32_t v = 0;
+      for (size_t i = 0; i < 4 && o + 4 <= p.size(); ++i) v = v << 8 | static_cast<unsigned char>(p[o + i]);
+      return v;
+    };
+    Strs tags;
+    for (size_t i = 0; i < u32(128) && 144 + i * 12 <= p.size(); ++i) {
+      std::string t = p.substr(132 + i * 12, 4);
+      while (!t.empty() && (t.back() == ' ' || t.back() == '\0')) t.pop_back();
+      tags.push_back(t);
+    }
+    vs.push_back(Value(tags));
+  }
+  return each(vs, a);
 }
 
 int evIccMaxInk(const PfAtom& a, const Subject&, const Events& ev, bool&) {
@@ -2301,6 +2387,11 @@ int evImageJbig2(const PfAtom& a, const Subject& s, const Events&, bool&) {
   return compare(listOf(out), a);
 }
 
+}
+
+int jpxChannels(const std::string& data) { return jpxInfo(data).nc; }
+
+namespace {
 int evImageJpeg2000(const PfAtom& a, const Subject& s, const Events&, bool&) {
   std::string data;
   if (!s.image || !singleFilterData(s, "JPXDecode", data)) return 0;
@@ -3297,6 +3388,16 @@ int evPrintImagesOnCmyOnly(const PfAtom& a, const Subject& s, const Events& ev, 
 int evPrintPlates(const PfAtom& a, const Subject& s, const Events& ev, bool&) {
   static const std::set<std::string> proc = {"Cyan", "Magenta", "Yellow", "Black"};
   const std::string& kind = param(a, "kind");
+  auto on = [&](const PageFacts& p) {
+    const InkSheet* sheet = paramBool(a, "non_empty") ? inkSheetOf(ev, p, 100) : nullptr;
+    if (!sheet) return p.plates;
+    const double side = paramNum(a, "min_area"), least = std::max(paramNum(a, "min_ink"), 0.4);
+    std::set<std::string> out;
+    for (size_t i = 0; i < sheet->plates.size(); ++i) {
+      if (inkPeakOf(*sheet, {i}, sheet->box, side) > least) out.insert(std::get<0>(sheet->plates[i]));
+    }
+    return out;
+  };
   auto pick = [&](const std::set<std::string>& plates) {
     std::set<std::string> out;
     for (const std::string& pl : plates) {
@@ -3305,9 +3406,12 @@ int evPrintPlates(const PfAtom& a, const Subject& s, const Events& ev, bool&) {
     }
     return listOf(out);
   };
-  if (param(a, "scope") == "page") return onPages(s, ev, [&](const PageFacts& p) { return compare(pick(p.plates), a); });
+  if (param(a, "scope") == "page") return onPages(s, ev, [&](const PageFacts& p) { return compare(pick(on(p)), a); });
   std::set<std::string> all;
-  for (const PageFacts& p : ev.pages) all.insert(p.plates.begin(), p.plates.end());
+  for (const PageFacts& p : ev.pages) {
+    std::set<std::string> some = on(p);
+    all.insert(some.begin(), some.end());
+  }
   return compare(pick(all), a);
 }
 
@@ -3324,8 +3428,15 @@ int evPrintRegistrationUsed(const PfAtom& a, const Subject& s, const Events& ev,
   };
   bool used = false;
   for (const PaintEvent& e : ev.paints) used = used || (e.page == page && !e.noPaint && reg(e.color, e.comps));
-  for (const TextEvent& e : ev.texts) used = used || (e.page == page && e.renderMode != 3 && reg(e.color, e.comps));
+  for (const TextEvent& e : ev.texts) used = used || (e.page == page && e.renderMode != 3 && e.renderMode != 7 && reg(e.color, e.comps));
   for (const ImageEvent& e : ev.images) used = used || (e.page == page && reg(e.color, e.mask ? e.comps : std::vector<double>{1.0}));
+  if (const InkSheet* sheet = used ? inkSheetOf(ev, *s.pageFacts, 100, true) : nullptr) {
+    used = false;
+    for (size_t i = 0; i < sheet->plates.size(); ++i) {
+      if (std::get<0>(sheet->plates[i]) != kRegistrationPlate) continue;
+      used = inkPeakOf(*sheet, {i}, sheet->box, paramNum(a, "min_area")) > std::max(paramNum(a, "min_ink"), 0.4);
+    }
+  }
   return compare(Value(used), a);
 }
 
@@ -3362,12 +3473,33 @@ int evPrintTrapNetwork(const PfAtom& a, const Subject&, const Events& ev, bool&)
   return compare(listOf(out), a);
 }
 
+std::string ticketValue(const std::string& x, const std::string& name) {
+  std::string v = xmpValue(x, "gwg_preflight:" + name + ">");
+  if (v.empty()) v = xmpValue(x, "gwg_preflight:" + name);
+  static const std::pair<const char*, const char*> kEntities[] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}};
+  for (const auto& e : kEntities) {
+    for (size_t i = v.find(e.first); i != std::string::npos; i = v.find(e.first, i + 1)) v.replace(i, std::strlen(e.first), e.second);
+  }
+  return v;
+}
+
 int evSealRecord(const PfAtom& a, const Subject&, const Events& ev, bool&) {
   QPDFObjectHandle pi = ev.root.isDictionary() ? ev.root.getKey("/PieceInfo") : QPDFObjectHandle();
   QPDFObjectHandle e = pi.isDictionary() ? pi.getKey("/BentoPDFKura") : QPDFObjectHandle();
   QPDFObjectHandle pv = e.isDictionary() ? e.getKey("/Private") : QPDFObjectHandle();
-  if (!pv.isDictionary()) return 0;
   const std::string& f = param(a, "field");
+  std::string x = xmpOf(ev.root);
+  if (!xmpValue(x, "gwg_preflight:profile_name").empty()) {
+    static const std::map<std::string, const char*> kFields = {
+        {"result_text", "preflight_results"}, {"profile_name", "profile_name"},
+        {"profile_author", "profile_creator"}, {"profile_author_version", "profile_creator_version"},
+        {"profile_digest", "profile_fingerprint"}, {"profile_format", "profile_format_version"}};
+    if (f == "result") return compare(Value(ticketValue(x, "preflight_results") == "Errors" ? "fail" : "pass"), a);
+    auto it = kFields.find(f);
+    std::string v = it == kFields.end() ? std::string() : ticketValue(x, it->second);
+    return compare(v.empty() ? Value() : Value(v), a);
+  }
+  if (!pv.isDictionary()) return 0;
   std::string engine = str(pv.getKey("/Engine"));
   size_t sp = engine.rfind(' ');
   bool ok = pv.getKey("/Compliant").isBool() && pv.getKey("/Compliant").getBoolValue();
@@ -3447,6 +3579,22 @@ std::vector<QPDFObjectHandle> signatureDicts(const Events& ev) {
   return sigs;
 }
 
+bool digestMatches(const Events& ev, QPDFObjectHandle range, const std::string& cms) {
+  static const std::string kMessageDigest("\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04\x31", 12);
+  size_t at = cms.find(kMessageDigest);
+  if (at == std::string::npos || at + 15 > cms.size() || cms[at + 13] != 4) return false;
+  size_t n = static_cast<unsigned char>(cms[at + 14]);
+  if (at + 15 + n > cms.size()) return false;
+  if (n != 32 && n != 48 && n != 64) return n == 20;
+  auto h = QPDFCryptoProvider::getImpl();
+  h->SHA2_init(static_cast<int>(n * 8));
+  for (int i = 0; i + 1 < range.getArrayNItems(); i += 2) {
+    h->SHA2_update(ev.inputData + range.getArrayItem(i).getIntValue(), static_cast<size_t>(range.getArrayItem(i + 1).getIntValue()));
+  }
+  h->SHA2_finalize();
+  return h->SHA2_digest() == cms.substr(at + 15, n);
+}
+
 int evSignatureDictionary(const PfAtom& a, const Subject&, const Events& ev, bool&) {
   const std::string& e = param(a, "entry");
   std::vector<Value> vs;
@@ -3475,6 +3623,39 @@ int evSignatureDictionary(const PfAtom& a, const Subject&, const Events& ev, boo
   }
   return each(vs, a);
 }
+
+}
+
+std::string ticketState(const Events& ev) {
+  std::string x = xmpOf(ev.root);
+  bool said = x.find("gwg_preflight:") != std::string::npos;
+  QPDFObjectHandle sg;
+  for (QPDFObjectHandle s : signatureDicts(ev)) {
+    if (s.getKey("/Name").isString() && s.getKey("/Name").getUTF8Value() == "Preflight Ticket Signature") sg = s;
+  }
+  if (!said && !sg.isDictionary()) return std::string();
+  std::string result = ticketValue(x, "preflight_results");
+  static const std::set<std::string> kResults = {"Errors", "Warnings", "Info", "Success"};
+  if (!kResults.count(result) || ticketValue(x, "profile_name").empty()) return "invalid_metadata";
+  if (!sg.isDictionary() || !sg.getKey("/Contents").isString()) return "invalid_signature";
+  QPDFObjectHandle r = sg.getKey("/ByteRange");
+  if (!r.isArray() || r.getArrayNItems() != 4) return "invalid_signature";
+  long long v[4];
+  for (int i = 0; i < 4; ++i) {
+    if (!r.getArrayItem(i).isInteger()) return "invalid_signature";
+    v[i] = r.getArrayItem(i).getIntValue();
+  }
+  long long size = static_cast<long long>(ev.inputSize);
+  if (!ev.inputData || v[0] != 0 || v[1] < 0 || v[1] > size || v[2] < v[1] || v[2] > size || v[3] < 0 || v[3] > size - v[2]) {
+    return "invalid_signature";
+  }
+  std::string cms = sg.getKey("/Contents").getStringValue();
+  if (cms.size() < 2 || cms[0] != 0x30) return "invalid_signature";
+  if (v[2] + v[3] != size || !digestMatches(ev, r, cms)) return "modified_since_sealed";
+  return result == "Errors" ? "sealed_with_errors" : "present";
+}
+
+namespace {
 
 int evSignatureFlags(const PfAtom& a, const Subject&, const Events& ev, bool&) {
   QPDFObjectHandle acro = ev.root.isDictionary() ? ev.root.getKey("/AcroForm") : QPDFObjectHandle();
@@ -3516,6 +3697,7 @@ int evStructureElement(const PfAtom& a, const Subject&, const Events& ev, bool&)
       if (!isElem(c) || (c.isIndirect() && !seen.insert(c.getObjGen()).second)) continue;
       Value v;
       if (p == "type") v = textOf(c.getKey("/S"));
+      else if (p == "type_is_utf8") v = c.getKey("/S").isName() ? boolText(validUtf8(c.getKey("/S").getName())) : Value();
       else if (p == "child_count") {
         int cnt = 0;
         QPDFObjectHandle ck = c.getKey("/K");
@@ -3926,6 +4108,7 @@ void registerObjectChecks(CheckTable& t) {
   t.add("annotation.appearance", evAnnotationAppearance);
   t.add("annotation.entry", evAnnotationEntry);
   t.add("annotation.flags", evAnnotationFlags);
+  t.add("annotation.opacity", evAnnotationOpacity);
   t.add("annotation.interactive", evAnnotationInteractive);
   t.add("annotation.minimum_pdf_version", evAnnotationMinimumPdfVersion);
   t.add("annotation.outside_crop", evAnnotationOutsideCrop);
@@ -3943,6 +4126,7 @@ void registerObjectChecks(CheckTable& t) {
   t.add("document.content_stream_size", evDocumentContentStreamSize);
   t.add("document.created_by_print_driver", evDocumentCreatedByPrintDriver);
   t.add("document.damaged", evDocumentDamaged);
+  t.add("document.streams_readable", evDocumentStreamsReadable);
   t.add("document.extension_level", evDocumentExtensionLevel);
   t.add("document.extension_version_mismatch", evDocumentExtensionVersionMismatch);
   t.add("document.form_nesting", evDocumentFormNesting);
@@ -3980,6 +4164,8 @@ void registerObjectChecks(CheckTable& t) {
   t.add("icc.matches_output_intent", evIccMatchesOutputIntent);
   t.add("icc.max_ink", evIccMaxInk);
   t.add("icc.tag", evIccTag);
+  t.add("icc.tags", evIccTags);
+  t.add("icc.valid", evIccValid);
   t.add("image.abbreviated_filter_names", evImageAbbreviatedFilterNames);
   t.add("image.alternates", evImageAlternates);
   t.add("image.jbig2", evImageJbig2);

@@ -463,4 +463,9 @@ std::vector<TextRun> extractPageText(QPDFPageObjectHelper& ph) {
   }
   return out;
 }
+
+FontReading readFont(QPDFObjectHandle font) {
+  auto f = loadFont(font);
+  return {f->uni, f->widths, f->dw, f->glyphScale};
+}
 }

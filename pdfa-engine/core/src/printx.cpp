@@ -358,17 +358,14 @@ namespace {
 void unifySeparations(Ctx& ctx) {
   std::map<std::string, QPDFObjectHandle> first;
   std::vector<std::pair<QPDFObjectHandle, std::string>> dups;
-  for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-    if (!obj.isArray() || obj.getArrayNItems() < 4 ||
-        !nameIs(obj.getArrayItem(0), "/Separation")) {
-      continue;
-    }
+  for (QPDFObjectHandle obj : spaceArrays(ctx.pdf, {"/Separation"})) {
+    if (obj.getArrayNItems() < 4) continue;
     std::string name = nameOf(obj.getArrayItem(1));
     if (name.size() < 2 || name == "/None") continue;
     auto it = first.find(name);
     if (it == first.end()) {
       first[name] = obj;
-    } else if (obj.getObjGen() != it->second.getObjGen()) {
+    } else if (!obj.isSameObjectAs(it->second)) {
       dups.push_back({obj, name});
     }
   }

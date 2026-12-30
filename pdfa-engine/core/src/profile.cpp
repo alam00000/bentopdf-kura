@@ -198,6 +198,12 @@ void gatherFileFacts(Ctx& ctx, const unsigned char* inputData, std::size_t input
 void gatherDocumentFacts(Ctx& ctx, Events& ev) {
   ev.root = ctx.pdf.getRoot();
   ev.raster = ctx.opt.rasterizePage;
+  if (ctx.opt.openPage) {
+    ev.inks = [&ctx](int page, double dpi, const Box& box, bool registrationApart, int& w, int& h, std::vector<InkPlate>& plates) {
+      return pageInks(ctx, page, dpi, {box.x0, box.y0, box.x1, box.y1}, registrationApart, w, h, plates);
+    };
+  }
+  ev.originalRaster = ctx.opt.rasterizeOriginal;
   ev.trailer = ctx.pdf.getTrailer();
   ev.header = ctx.pdf.getPDFVersion();
   for (QPDFObjectHandle o : ctx.pdf.getAllObjects()) {
@@ -1431,19 +1437,37 @@ void addColorRule(ColorJob& j, const std::string& text) {
   static const std::map<std::string, int> intents = {
       {"perceptual", 0}, {"relativecolorimetric", 1}, {"relative_colorimetric", 1}, {"saturation", 2},
       {"absolutecolorimetric", 3}, {"absolute_colorimetric", 3}};
+  static const std::map<std::string, int> embeds = {
+      {"none", ColorJob::kEmbedNone}, {"source", ColorJob::kEmbedSource}};
   ColorRule r;
   unsigned obj = 0, src = 0;
   std::string tok;
+  bool quoted = false;
   for (size_t k = 0; k <= text.size(); ++k) {
     char c = k < text.size() ? text[k] : ' ';
-    if (c != ' ' && c != ',' && c != ';' && c != '\t') {
-      tok += c;
+    if (c == '"') quoted = !quoted;
+    if (k < text.size() && (quoted || (c != ' ' && c != ',' && c != ';' && c != '\t'))) {
+      if (c != '"') tok += c;
       continue;
     }
     size_t eq = tok.find_first_of("=:");
-    std::string v = lower(eq == std::string::npos ? tok : tok.substr(eq + 1));
+    std::string key = eq == std::string::npos ? std::string() : lower(tok.substr(0, eq));
+    std::string raw = eq == std::string::npos ? tok : tok.substr(eq + 1);
+    std::string v = lower(raw);
     tok.clear();
     if (v.empty()) continue;
+    if (key == "destination") {
+      r.destName = raw;
+      continue;
+    }
+    if (key == "embed") {
+      if (embeds.count(v)) r.embed = embeds.at(v);
+      continue;
+    }
+    if (key == "min_text_size" || key == "max_text_size") {
+      (key[1] == 'i' ? r.minTextSize : r.maxTextSize) = std::max(0.0, std::strtod(v.c_str(), nullptr));
+      continue;
+    }
     if (objects.count(v)) obj |= objects.at(v);
     else if (sources.count(v)) src |= sources.at(v);
     else if (actions.count(v)) r.action = actions.at(v);
@@ -1454,14 +1478,18 @@ void addColorRule(ColorJob& j, const std::string& text) {
   j.rules.push_back(r);
 }
 
-void scheduleColorConvert(Options& opt, const PfFix& f) {
-  ColorJob& j = opt.colorJob;
+}
+
+void readColorJob(const Options& opt, const PfFix& f, ColorJob& j) {
   j.enabled = true;
   const std::string& dest = fixParam(f, "destination");
-  if (!dest.empty() && dest != "output_intent") j.destName = dest;
+  j.destFromFile = dest == "output_intent";
+  if (!dest.empty() && !j.destFromFile) j.destName = dest;
   const std::string& embed = fixParam(f, "embed");
   j.embed = embed == "none" ? ColorJob::kEmbedNone : embed == "source" ? ColorJob::kEmbedSource : ColorJob::kEmbedOutputIntent;
   j.preserveBlack = fixParamBool(f, "preserve_black");
+  j.keepPureBlack = fixParamBool(f, "keep_pure_black");
+  j.keepPrimaries = fixParamBool(f, "keep_primaries");
   j.blackPointCompensation = fixParamBool(f, "black_point_compensation");
   j.processSeparationsAsCmyk = fixParamBool(f, "process_separations_as_cmyk");
   j.grayToBlackOnly = fixParamBool(f, "grey_to_black");
@@ -1488,6 +1516,7 @@ void scheduleColorConvert(Options& opt, const PfFix& f) {
   }
 }
 
+namespace {
 bool scheduleOutputIntent(Options& opt, const PfFix& f, std::vector<Issue>& notes) {
   if (!fixParam(f, "pages").empty()) {
     const std::string& pages = fixParam(f, "pages");
@@ -1531,8 +1560,9 @@ void applyProfileFixes(Options& opt, std::vector<Issue>& notes) {
       notes.push_back({"FIX_UNKNOWN", f.id + ": not a Kura fix", false});
       continue;
     }
-    if (f.id == "color.convert") {
-      scheduleColorConvert(opt, f);
+    if (f.id == "color.convert" && f.onlyWhere.empty() && fixParam(f, "embed") == "output_intent" &&
+        fixParam(f, "device_link").empty() && !fixParamBool(f, "quick")) {
+      readColorJob(opt, f, opt.colorJob);
       scheduled(f, "colour conversion scheduled");
     } else if (f.id == "document.linearize") {
       opt.linearize = true;

@@ -943,7 +943,7 @@ int changeObjectsByRules(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages, con
   unmovable = 0;
   RuleSet rs;
   Events ev;
-  if (ruleIds.empty() && !change.all && !change.inLayer) return -1;
+  if (ruleIds.empty() && !change.all && !change.inLayer && !change.lies) return -1;
   if (!loadRules(ctx, ruleIds, rs, ev)) return -1;
   Layering L(ctx, change);
   L.foreign = ev.foreignForms;
@@ -964,7 +964,7 @@ int changeObjectsByRules(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages, con
     std::vector<std::string> layers = valid ? L.leafLayers(k, layerOk) : std::vector<std::string>();
     if (valid && layerOk) L.known.insert(k);
     if (!targets.count(static_cast<size_t>(e.page))) return;
-    bool hit = change.inLayer ? valid && layerOk && L.inLayer(k) : change.all || eventHits(rs, ev, e, kind, &layers, supported);
+    bool hit = change.lies ? e.bbox.valid && change.lies(e.page, e.bbox) : change.inLayer ? valid && layerOk && L.inLayer(k) : change.all || eventHits(rs, ev, e, kind, &layers, supported);
     if (!hit) return;
     if (valid && layerOk) {
       L.matched.insert(k);
@@ -1014,7 +1014,28 @@ bool objectBoxesByRules(Ctx& ctx, const std::vector<std::string>& ruleIds, std::
   if (!loadRules(ctx, ruleIds, rs, ev)) return false;
   bool supported = true;
   auto consider = [&](const auto& e, Domain kind) {
-    if (e.page >= 1 && e.bbox.valid && eventHits(rs, ev, e, kind, nullptr, supported)) out[e.page].push_back(e.bbox);
+    if (e.page < 1 || !e.bbox.valid) return;
+    if (!ruleIds.empty()) {
+      if (eventHits(rs, ev, e, kind, nullptr, supported)) out[e.page].push_back(e.bbox);
+      return;
+    }
+    Box b = e.bbox;
+    if constexpr (std::is_same_v<std::decay_t<decltype(e)>, PaintEvent>) {
+      if (e.noPaint) return;
+      double half = e.stroke ? e.width / 2 : 0;
+      b.x0 -= half;
+      b.y0 -= half;
+      b.x1 += half;
+      b.y1 += half;
+    }
+    if (e.clip.valid) {
+      b.x0 = std::max(b.x0, e.clip.x0);
+      b.y0 = std::max(b.y0, e.clip.y0);
+      b.x1 = std::min(b.x1, e.clip.x1);
+      b.y1 = std::min(b.y1, e.clip.y1);
+      if (b.x0 > b.x1 || b.y0 > b.y1) return;
+    }
+    out[e.page].push_back(b);
   };
   for (const PaintEvent& e : ev.paints) consider(e, Domain::kPaint);
   for (const TextEvent& e : ev.texts) consider(e, Domain::kText);

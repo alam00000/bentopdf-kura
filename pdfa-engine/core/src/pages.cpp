@@ -762,11 +762,16 @@ void drawMissingLooks(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages) {
 }
 
 bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool preserveText,
-                       double dpi) {
+                       double dpi, bool current) {
   int w = 0, h = 0;
   std::string rgb;
-  if (!ctx.opt.rasterizePage(pageIndex, dpi > 0 ? dpi : ctx.opt.rasterDpi, w, h, rgb)) return false;
-  if (w <= 0 || h <= 0 || rgb.size() < static_cast<size_t>(w) * h * 3) return false;
+  QPDFObjectHandle drawn;
+  std::array<double, 4> on{};
+  const bool wanted = current;
+  current = ctx.opt.openPage && pagePicture(ctx, ph, dpi > 0 ? dpi : ctx.opt.rasterDpi, drawn, on);
+  if (wanted && !current) return false;
+  if (!current && !ctx.opt.rasterizePage(pageIndex, dpi > 0 ? dpi : ctx.opt.rasterDpi, w, h, rgb)) return false;
+  if (!current && (w <= 0 || h <= 0 || rgb.size() < static_cast<size_t>(w) * h * 3)) return false;
   QPDFObjectHandle page = ph.getObjectHandle();
   QPDFObjectHandle media = ph.getAttribute("/MediaBox", true);
   double mx1 = 0, my1 = 0, mx2 = 612, my2 = 792;
@@ -778,7 +783,12 @@ bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool p
   }
   double pw = mx2 - mx1, phh = my2 - my1;
   int rot = pageRotation(ph);
-  if (rot) {
+  if (current) {
+    mx1 = on[0];
+    my1 = on[1];
+    pw = on[2] - on[0];
+    phh = on[3] - on[1];
+  } else if (rot) {
     rotatePageBoxes(page, rot, pw, phh);
     if (rot == 90 || rot == 270) {
       std::swap(pw, phh);
@@ -792,14 +802,31 @@ bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool p
       phh = numOf(nm.getArrayItem(3), 792) - my1;
     }
   }
-  QPDFObjectHandle img = QPDFObjectHandle::newStream(&ctx.pdf, rgb);
-  QPDFObjectHandle id = img.getDict();
-  id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
-  id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
-  id.replaceKey("/Width", QPDFObjectHandle::newInteger(w));
-  id.replaceKey("/Height", QPDFObjectHandle::newInteger(h));
-  id.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceRGB"));
-  id.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+  QPDFObjectHandle crop = current ? QPDFObjectHandle::newNull() : ph.getAttribute("/CropBox", false);
+  if (crop.isArray() && crop.getArrayNItems() == 4) {
+    double v[4];
+    for (int i = 0; i < 4; ++i) v[i] = numOf(crop.getArrayItem(i), 0);
+    const double x0 = std::max(mx1, std::min(v[0], v[2])), y0 = std::max(my1, std::min(v[1], v[3]));
+    const double x1 = std::min(mx1 + pw, std::max(v[0], v[2])), y1 = std::min(my1 + phh, std::max(v[1], v[3]));
+    if (x1 > x0 && y1 > y0) {
+      mx1 = x0;
+      my1 = y0;
+      pw = x1 - x0;
+      phh = y1 - y0;
+    }
+  }
+  QPDFObjectHandle img = drawn;
+  if (!current) {
+    img = QPDFObjectHandle::newStream(&ctx.pdf, "");
+    storePixels(img, rgb, w, h, 3, drawsPhotos(ph.getAttribute("/Resources", false)));
+    QPDFObjectHandle id = img.getDict();
+    id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
+    id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
+    id.replaceKey("/Width", QPDFObjectHandle::newInteger(w));
+    id.replaceKey("/Height", QPDFObjectHandle::newInteger(h));
+    id.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceRGB"));
+    id.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+  }
   int runs = 0;
   std::string text;
   QPDFObjectHandle fonts = QPDFObjectHandle::newNull();
@@ -813,7 +840,7 @@ bool rasterFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, bool p
 
   QPDFObjectHandle res = QPDFObjectHandle::newDictionary();
   QPDFObjectHandle xo = QPDFObjectHandle::newDictionary();
-  xo.replaceKey("/FlatIm", ctx.pdf.makeIndirectObject(img));
+  xo.replaceKey("/FlatIm", current ? img : ctx.pdf.makeIndirectObject(img));
   res.replaceKey("/XObject", xo);
   if (!fonts.isNull()) res.replaceKey("/Font", fonts);
   page.replaceKey("/Resources", res);
@@ -840,9 +867,8 @@ void neutraliseTransparency(Ctx& ctx, QPDFObjectHandle res) {
     return n;
   };
   auto privatise = [&ctx](QPDFObjectHandle owner, const std::string& key) {
-    QPDFObjectHandle child = owner.getKey(key);
-    if (!child.isIndirect()) return child;
-    QPDFObjectHandle copy = ctx.pdf.makeIndirectObject(child.shallowCopy());
+    QPDFObjectHandle child = owner.getKey(key), copy = child.shallowCopy();
+    if (child.isIndirect()) copy = ctx.pdf.makeIndirectObject(copy);
     owner.replaceKey(key, copy);
     return copy;
   };
@@ -1029,7 +1055,8 @@ bool regionFlattenPage(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex) {
   }
   neutraliseTransparency(ctx, privRes);
 
-  QPDFObjectHandle img = QPDFObjectHandle::newStream(&ctx.pdf, rgb);
+  QPDFObjectHandle img = QPDFObjectHandle::newStream(&ctx.pdf, "");
+  storePixels(img, rgb, w, h, 3, drawsPhotos(ph.getAttribute("/Resources", false)));
   QPDFObjectHandle id = img.getDict();
   id.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
   id.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
@@ -1657,6 +1684,7 @@ bool zeroRect(QPDFObjectHandle r) {
 
 void fixAnnotation(Ctx& ctx, QPDFObjectHandle annot) {
   std::string subtype = nameOf(annot.getKey("/Subtype"));
+  if (subtype == "/Link") goToAsDestination(ctx, annot);
   if (annot.hasKey("/A")) {
     QPDFObjectHandle a = annot.getKey("/A");
     std::string s = a.isDictionary() ? nameOf(a.getKey("/S")) : std::string();
@@ -2020,6 +2048,7 @@ void fixPageAnnotations(Ctx& ctx, QPDFObjectHandle page) {
         static const std::set<std::string> media = {"/3D", "/Movie", "/Sound", "/Screen", "/RichMedia"};
         acceptable = !media.count(subtype) && !overlapsFinishedArea(ph, a, true);
         if (acceptable) {
+          if (subtype == "/Link") goToAsDestination(ctx, a);
           QPDFObjectHandle act = a.getKey("/A");
           if (act.isDictionary() && !actionAllowed(ctx, act)) {
             ctx.issue("ACTION_REMOVED", "removed forbidden action " + nameOf(act.getKey("/S")) + " from annotation", true);
@@ -2282,6 +2311,15 @@ void passPages(Ctx& ctx) {
   }
 
   bool flatten = false;
+  if (ctx.transparencyBanned() && !ctx.opt.verifyOnly) {
+    int stencils = 0, opaque = 0;
+    softMasksToStencils(ctx, stencils, opaque);
+    if (stencils) {
+      ctx.issue("SMASK_TO_STENCIL",
+                "converted the soft masks of " + std::to_string(stencils) + " image(s) to PDF 1.4 stencil masks; nothing in them was half transparent", true);
+    }
+    if (opaque) ctx.issue("SMASK_REMOVED", "removed soft masks that hid nothing from " + std::to_string(opaque) + " image(s)", true);
+  }
   if (ctx.transparencyBanned()) {
     TransparencyReport rep = scanTransparency(ctx, pages);
     if (rep.real) {

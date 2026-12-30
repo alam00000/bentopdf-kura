@@ -9,6 +9,7 @@
 #include "ctx.hh"
 
 namespace pdfa {
+double drawnText(Ctx& ctx, const std::string& utf8, double size, std::string& path);
 bool embedWorldSubstitute(Ctx& ctx, QPDFObjectHandle font);
 std::map<uint32_t, std::string> worldToUnicodeMap(QPDFObjectHandle tu);
 std::string worldToUnicodeCMap(const std::map<uint32_t, std::string>& entries, bool twoByte);

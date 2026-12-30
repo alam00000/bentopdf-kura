@@ -149,6 +149,7 @@ void printReport(const pdfa::Options& opt, const pdfa::Result& res,
     }
     json += "]";
   }
+  if (!res.inventory.empty()) json += ",\"inventory\":" + res.inventory;
   if (!gJobId.empty()) json += ",\"jobId\":\"" + jsonEscape(gJobId) + "\"";
   json += "}";
   std::cout << json << std::endl;
@@ -382,6 +383,7 @@ int runOne(pdfa::Options opt, bool embedSource, const std::string& input,
 #ifdef KURA_WITH_PDFIUM
   opt.rasterizePage = kura::makeRasterizer(data.data(), data.size(), opt.password);
   opt.renderPdf = kura::renderFirstPage;
+  opt.openPage = kura::openPageDrawer;
 #endif
 
   pdfa::Result res = pdfa::convert(data.data(), data.size(), opt);
@@ -550,7 +552,7 @@ void printUsage(std::ostream& out) {
                "[--icc-folder <dir>] [--dual (with 2b: also PDF/X-4, with 4: also PDF/X-6)]\n"
                "       kura --check --level <level> [options] <input.pdf>\n"
                "       profiles: [--profile <profile.json>] (level comes from the profile's convert section when --level is left out) "
-               "[--var name=value] [--var-file <json>] [--pages 1-3,5|odd|even]\n"
+               "[--var name=value] [--var-file <json>] [--pages 1-3,5|odd|even] [--original <pdf before the change>] [--inventory all|colors,fonts,...] [--inventory-min-pixels <n>]\n"
                "       fallbacks: [--reconvert] [--fallback-raster <dpi>] [--fallback-pages <dpi>] [--fallback-no-text] "
                "[--only-pdfa] [--certify] [--quick] [--bookmarks <json|headings>]\n"
                "       jobs: [--job-id <id>] [--trace <log>] [--report <file.html|xml|pdf|txt|json>] "
@@ -879,6 +881,16 @@ int main(int argc, char** argv) {
       }
     } else if (arg == "--password" && i + 1 < argc) {
       opt.password = argv[++i];
+    } else if (arg == "--inventory" && i + 1 < argc) {
+      opt.inventory = argv[++i];
+    } else if (arg == "--inventory-min-pixels" && i + 1 < argc) {
+      opt.inventoryMinPixels = std::atoi(argv[++i]);
+    } else if (arg == "--original" && i + 1 < argc) {
+      std::string original;
+      if (!readFile(argv[++i], original)) return 1;
+#ifdef KURA_WITH_PDFIUM
+      opt.rasterizeOriginal = kura::makeRasterizer(original.data(), original.size(), opt.password);
+#endif
     } else if (arg == "--profile-url" && i + 1 < argc) {
       opt.externalProfileUrl = argv[++i];
     } else if (arg == "--visible-layers") {

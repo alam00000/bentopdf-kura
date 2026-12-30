@@ -36,6 +36,7 @@ struct ObjectChange {
   bool all = false;
   bool applyTransfer = false;
   std::function<bool(QPDFObjectHandle)> inLayer;
+  std::function<bool(int page, const Box& box)> lies;
 };
 int changeObjectsByRules(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages, const std::vector<std::string>& ruleIds,
                          const ObjectChange& change, int& unmovable);

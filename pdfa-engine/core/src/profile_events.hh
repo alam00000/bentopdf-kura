@@ -348,6 +348,8 @@ struct Events {
   std::vector<size_t> srcPath;
   std::set<QPDFObjGen> foreignForms;
   std::function<bool(int, double, int&, int&, std::string&)> raster;
+  std::function<bool(int, double, int&, int&, std::string&)> originalRaster;
+  std::function<bool(int, double, const Box&, bool, int&, int&, std::vector<InkPlate>&)> inks;
   mutable std::shared_ptr<void> spatialCache;
   std::map<std::string, ShapeDef> shapes;
   const struct PfProfile* prof = nullptr;
@@ -381,6 +383,7 @@ struct Gs {
   std::string fillPattern, strokePattern;
 };
 
+std::string ticketState(const Events& ev);
 void enterGroup(GsExtra& x, QPDFObjectHandle grp, QPDFObjectHandle res);
 ColorInfo classifyColor(QPDFObjectHandle cs, QPDFObjectHandle res, int depth = 0);
 void scanEvents(QPDFObjectHandle contents, QPDFObjectHandle res, const Gs& initial,

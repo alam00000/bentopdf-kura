@@ -1,5 +1,6 @@
 #pragma once
 
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -130,9 +131,11 @@ void registerColorChecks(CheckTable& t);
 void registerObjectChecks(CheckTable& t);
 void registerExtChecks(CheckTable& t);
 void registerSpatialChecks(CheckTable& t);
+void registerEffortChecks(CheckTable& t);
 
 const CheckTable& checkTable();
 Domain domainOf(const PfAtom& a);
 int evalCheck(const PfAtom& a, const Subject& s, const Events& ev, bool& supported);
+const std::regex* regexFor(const std::string& pattern, bool icase);
 
 }

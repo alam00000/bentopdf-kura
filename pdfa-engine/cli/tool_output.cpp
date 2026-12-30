@@ -759,11 +759,53 @@ kura::Rasterizer rasterizerFor(const std::string& pdfBytes, const std::string& p
 }
 #endif
 
+#ifdef KURA_WITH_PDFIUM
+std::string pressProfile(const Args& a, QPDF& q) {
+  if (a.has("profile")) return readFile(a.get("profile"));
+  OH intents = q.getRoot().getKey("/OutputIntents");
+  for (int i = 0; intents.isArray() && i < intents.getArrayNItems(); ++i) {
+    OH icc = intents.getArrayItem(i).isDictionary() ? intents.getArrayItem(i).getKey("/DestOutputProfile") : OH::newNull();
+    if (!icc.isStream()) continue;
+    std::string data = streamBytes(icc);
+    if (data.size() >= 132 && data.compare(16, 4, "CMYK") == 0) return data;
+  }
+  return std::string();
+}
+
+std::vector<pdfa::InkPlate> pressPlates(QPDFPageObjectHelper page, double dpi, const std::string& icc, int& w, int& h) {
+  QPDF one;
+  one.emptyPDF();
+  OH copy = page.getObjectHandle().shallowCopy();
+  for (const char* k : {"/Annots", "/Parent", "/StructParents"}) copy.removeKey(k);
+  for (const char* k : {"/Resources", "/MediaBox", "/CropBox", "/Rotate"}) {
+    OH v = page.getAttribute(k, false);
+    if (!v.isNull()) copy.replaceKey(k, v);
+  }
+  QPDFPageDocumentHelper(one).addPage(QPDFPageObjectHelper(one.copyForeignObject(page.getObjectHandle().getQPDF().makeIndirectObject(copy))), false);
+  QPDFWriter wr(one);
+  wr.setOutputMemory();
+  wr.write();
+  auto buf = wr.getBufferSharedPointer();
+  std::vector<pdfa::InkPlate> plates;
+  auto draw = kura::openPageDrawer(std::string(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize()), icc, true);
+  auto media = page.getMediaBox().getArrayAsRectangle(), crop = page.getCropBox().getArrayAsRectangle();
+  double pw = std::min(media.urx, crop.urx) - std::max(media.llx, crop.llx), ph = std::min(media.ury, crop.ury) - std::max(media.lly, crop.lly);
+  OH turn = page.getAttribute("/Rotate", false);
+  if (turn.isInteger() && turn.getIntValue() % 180 != 0) std::swap(pw, ph);
+  w = std::max(1, static_cast<int>(std::lround(pw * dpi / 72)));
+  h = std::max(1, static_cast<int>(std::lround(ph * dpi / 72)));
+  std::string rgb;
+  if (!draw || !draw(w, h, {0, 0, w, h}, rgb, plates)) plates.clear();
+  return plates;
+}
+#endif
+
 std::string toolSeparations(const Args& a) {
 #ifdef KURA_WITH_PDFIUM
   std::string bytes = readFile(a.pos[0]);
   auto q = openPdf(a.pos[0], a.get("password"));
-  size_t n = allPages(*q).size();
+  auto all = allPages(*q);
+  size_t n = all.size();
   auto raster = rasterizerFor(bytes, a.get("password"));
   std::string dir = a.pos[1];
   ensureDir(dir);
@@ -783,10 +825,26 @@ std::string toolSeparations(const Args& a) {
   if (!xf) fail("colour transform failed");
   std::unique_ptr<void, void (*)(void*)> guard(xf, [](void* t) { cmsDeleteTransform(t); });
   const char* plates[4] = {"Cyan", "Magenta", "Yellow", "Black"};
+  const std::string press = pressProfile(a, *q);
   std::vector<std::string> pages;
   for (int p : pageSel(a, n)) {
     int w = 0, h = 0;
     std::string rgb;
+    if (std::vector<pdfa::InkPlate> inks = pressPlates(all[p], dpi, press, w, h); !inks.empty()) {
+      std::vector<std::string> made;
+      for (size_t k = 0; k < inks.size(); ++k) {
+        const auto& [ink, look, data] = inks[k];
+        unsigned long long sum = 0;
+        for (char v : data) sum += 255 - static_cast<unsigned char>(v);
+        std::string name = pageImageName(p, "-" + (k < 4 ? ink : "Spot" + std::to_string(k - 3)), "png");
+        writeFile((fs::path(dir) / name).string(), pngEncode(w, h, 1, data));
+        made.push_back("{\"plate\":" + js(ink) + ",\"file\":" + js(name) + ",\"coverage\":" + num(data.empty() ? 0 : 100.0 * sum / (255.0 * data.size())) +
+                       (k < 4 ? "}" : ",\"spot\":true}"));
+      }
+      pages.push_back("{\"page\":" + std::to_string(p + 1) + ",\"width\":" + std::to_string(w) + ",\"height\":" + std::to_string(h) +
+                      ",\"plates\":" + joinJs(made) + "}");
+      continue;
+    }
     if (!raster(p, dpi, w, h, rgb)) fail("rendering page " + std::to_string(p + 1) + " failed");
     size_t px = static_cast<size_t>(w) * h;
     std::string cmyk(px * 4, '\0');
@@ -1066,25 +1124,46 @@ std::string toolPlates(const Args& a) {
   if (!xf) fail("colour transform failed");
   std::unique_ptr<void, void (*)(void*)> guard(xf, [](void* t) { cmsDeleteTransform(t); });
   const char* process[4] = {"Cyan", "Magenta", "Yellow", "Black"};
+  const std::string press = pressProfile(a, *q);
   std::vector<std::string> out;
   int onlyBlack = 0, withSpot = 0, withCmy = 0;
   for (int p : pageSel(a, pages.size())) {
     int w = 0, h = 0;
     std::string rgb;
-    if (!raster(p, dpi, w, h, rgb)) fail("rendering page " + std::to_string(p + 1) + " failed");
-    size_t px = static_cast<size_t>(w) * h;
-    std::string cmyk(px * 4, '\0');
-    cmsDoTransform(xf, rgb.data(), &cmyk[0], static_cast<cmsUInt32Number>(px));
-    for (size_t i = 0; i < px; ++i) {
-      int r = static_cast<unsigned char>(rgb[i * 3]), g = static_cast<unsigned char>(rgb[i * 3 + 1]),
-          b = static_cast<unsigned char>(rgb[i * 3 + 2]);
-      if (std::max({r, g, b}) - std::min({r, g, b}) > 2) continue;
-      cmyk[i * 4] = cmyk[i * 4 + 1] = cmyk[i * 4 + 2] = '\0';
-      cmyk[i * 4 + 3] = static_cast<char>(255 - (r + g + b) / 3);
+    std::vector<pdfa::InkPlate> inks = pressPlates(pages[p], dpi, press, w, h);
+    std::string cmyk;
+    if (inks.empty()) {
+      if (!raster(p, dpi, w, h, rgb)) fail("rendering page " + std::to_string(p + 1) + " failed");
+      size_t px = static_cast<size_t>(w) * h;
+      cmyk.assign(px * 4, '\0');
+      cmsDoTransform(xf, rgb.data(), &cmyk[0], static_cast<cmsUInt32Number>(px));
+      for (size_t i = 0; i < px; ++i) {
+        int r = static_cast<unsigned char>(rgb[i * 3]), g = static_cast<unsigned char>(rgb[i * 3 + 1]),
+            b = static_cast<unsigned char>(rgb[i * 3 + 2]);
+        if (std::max({r, g, b}) - std::min({r, g, b}) > 2) continue;
+        cmyk[i * 4] = cmyk[i * 4 + 1] = cmyk[i * 4 + 2] = '\0';
+        cmyk[i * 4 + 3] = static_cast<char>(255 - (r + g + b) / 3);
+      }
     }
     int cell = std::max(1, static_cast<int>(std::lround(areaMm / 25.4 * dpi)));
     double best[4] = {0, 0, 0, 0};
-    for (int cy = 0; cy < h; cy += cell) {
+    std::map<std::string, double> spot;
+    for (size_t k = 0; k < inks.size(); ++k) {
+      const auto& [ink, look, data] = inks[k];
+      double most = 0;
+      for (int cy = 0; cy < h; cy += cell) {
+        for (int cx = 0; cx < w; cx += cell) {
+          const int y1 = std::min(h, cy + cell), x1 = std::min(w, cx + cell);
+          long long sum = 0;
+          for (int y = cy; y < y1; ++y)
+            for (int x = cx; x < x1; ++x) sum += 255 - static_cast<unsigned char>(data[static_cast<size_t>(y) * w + x]);
+          most = std::max(most, 100.0 * sum / (255.0 * (y1 - cy) * (x1 - cx)));
+        }
+      }
+      if (k < 4) best[k] = most;
+      else spot[ink] = most;
+    }
+    for (int cy = 0; cy < h && inks.empty(); cy += cell) {
       for (int cx = 0; cx < w; cx += cell) {
         double sum[4] = {0, 0, 0, 0};
         int count = 0;
@@ -1094,12 +1173,11 @@ std::string toolPlates(const Args& a) {
         for (int c = 0; c < 4; ++c) best[c] = std::max(best[c], count ? 100.0 * sum[c] / (255.0 * count) : 0);
       }
     }
-    std::map<std::string, double> spot;
     std::set<QPDFObjGen> seen;
     OH res = pages[p].getAttribute("/Resources", false);
     PlateScan scan(res, spot, 0, seen);
     try {
-      pages[p].parseContents(&scan);
+      if (inks.empty()) pages[p].parseContents(&scan);
     } catch (...) {
     }
     std::vector<std::string> plates;

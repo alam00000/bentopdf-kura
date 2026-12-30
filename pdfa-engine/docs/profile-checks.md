@@ -425,6 +425,17 @@ Problems in how streams are written: length, line ends, filters and external fil
 
 No parameters.
 
+#### `document.streams_readable`: All streams can be decoded
+
+Every compressed stream of the file decodes without an error.
+
+- Value: `bool`
+- Operators: `is`
+- Applies to: document
+- References: ISO 32000-2 7.4
+
+No parameters.
+
 #### `document.title`: Document title
 
 The document has a title and asks viewers to show it instead of the file name.
@@ -1033,6 +1044,33 @@ Share of the page's characters, in percent, that have no Unicode meaning.
 
 No parameters.
 
+#### `page.wasted_operators`: Operators without effect
+
+Share of the page content's operators, in percent, that change nothing: settings repeated or replaced before use, paths never painted, empty text objects.
+
+- Value: `percent`
+- Operators: `<`, `<=`, `==`, `!=`, `>=`, `>`, `multiple_of`
+- Applies to: page
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `operators` | enum | `all` | all, general_state, special_state, path, painting, clipping, text_object, text_state, text_position, text_showing, type3, colour, shading, inline_image, xobject, marked_content, compatibility |  |
+
+#### `page.looks_changed`: Page looks different from the original
+
+Share of the page area, in percent, that looks different from the file before it was changed. Found only when the original is at hand.
+
+- Value: `percent`
+- Operators: `<`, `<=`, `==`, `!=`, `>=`, `>`, `multiple_of`
+- Applies to: page
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `tolerance` | percent | `6%` |  | Kura default: smaller differences of a colour channel are not visible side by side. |
+| `sample_resolution` | resolution | `100ppi` |  | Kura default: 100 ppi resolves details of about 0.25 mm. |
+
 #### `page.user_unit`: Page scaling (user unit)
 
 The UserUnit factor of the page; 1 means unscaled.
@@ -1174,8 +1212,8 @@ Highest total ink amount (sum of all inks, in percent) on the page, as rendered.
 |---|---|---|---|---|
 | `min_area` | length | `1mm` |  | Only peaks covering at least a square of this side count. Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored. |
 | `sample_resolution` | resolution | `100ppi` |  | Kura default: 100 ppi resolves details of about 0.25 mm, finer than ink-limit problems that matter on press. |
-| `area` | text | empty |  | Limit to a rectangle 'x y width height' in the box's coordinates. Empty: the whole page. |
-| `box` | enum | `media` | media, crop, bleed, trim, art | The whole sheet is examined unless a box is chosen. |
+| `area` | text | empty |  | Limit to a rectangle 'x y width height' in the box's coordinates; a width or height of 0 reaches to the edge. Empty: the whole page. |
+| `box` | enum | `crop` | media, crop, bleed, trim, art | What lies outside the crop box is never printed. |
 
 #### `print.mixing_hints`: DeviceN mixing hints consistency
 
@@ -1204,6 +1242,8 @@ The colour separations (plates) the page or document will print on.
 | `scope` | enum | `page` | page, document |  |
 | `kind` | enum | `all` | all, process, spot |  |
 | `non_empty` | bool | `false` |  | Only plates that actually receive ink. Off: every plate referenced counts. |
+| `min_ink` | percent | `0%` |  | With non_empty: least ink amount. |
+| `min_area` | length | `1mm` |  | With non_empty: the ink amount is measured over a square of this side. Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored. |
 
 #### `print.registration_used`: Registration colour prints
 
@@ -1214,7 +1254,10 @@ Content in the All (registration) separation actually leaves ink.
 - Applies to: page
 - References: ISO 32000-2 8.6.6.4
 
-No parameters.
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `min_ink` | percent | `0%` |  | Least ink amount. |
+| `min_area` | length | `1mm` |  | The ink amount is measured over a square of this side. Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored. |
 
 #### `print.rendering_functions`: Device-dependent rendering functions
 
@@ -1283,7 +1326,7 @@ Bounding box of everything that leaves ink on the page, compared with a box or s
 
 #### `print.uses_plates`: Page prints on given plates
 
-The page puts ink on any of the listed plates (process names or spot names).
+Any one of the chosen plates receives more than the given ink amount, as rendered.
 
 - Value: `bool`
 - Operators: `is`
@@ -1292,9 +1335,12 @@ The page puts ink on any of the listed plates (process names or spot names).
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `plates` | list | required |  |  |
+| `plates` | list | empty |  | Needed when kind is 'listed'. |
+| `kind` | enum | `listed` | listed, spot, process, all | Which plates count: those listed, or all of a kind. Only the plates named in the list count. |
 | `min_ink` | percent | `0%` |  |  |
-| `ignore_white` | bool | `true` |  | White and None separations leave no ink. |
+| `ignore_white` | bool | `true` |  | A white ink is an underprint, not a colour of the artwork. |
+| `min_area` | length | `1mm` |  | The ink amount is measured over a square of this side. Kura default: a spot of at least 1 mm x 1 mm is visible on press; smaller peaks are ignored. |
+| `sample_resolution` | resolution | `100ppi` |  | Kura default: 100 ppi resolves details of about 0.25 mm, finer than ink-limit problems that matter on press. |
 
 ### Page content
 
@@ -1389,6 +1435,7 @@ Smallest distance between the object and a page box edge.
 |---|---|---|---|---|
 | `box` | enum | `trim` | media, crop, bleed, trim, art | The trim box is the finished size of the page (ISO 32000-2 14.11.2). |
 | `side` | enum | `outside` | outside, inside |  |
+| `edges` | list | empty |  | Only these edges: left, bottom, right, top, as seen on the unturned page. Empty: all four edges. |
 | `unit` | enum | `mm` | pt, mm, cm, in | Lengths are evaluated in points internally; the unit only changes how the value is written. |
 
 #### `content.distorted`: Distorted placement
@@ -1509,13 +1556,14 @@ How the object relates to a reference shape: a page box or the outline of select
 - Operators: `==`, `!=`, `in`, `not_in`
 - Applies to: object
 - References: Kura
-- Notes: Values: inside, outside, crosses, in_edge_band.
+- Notes: Values: inside, outside, crosses, in_edge_band, covers (the whole shape lies under the object).
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `shape` | text | `trim` |  | A box name or the name of a check selecting outline objects. The trim box is the usual reference. |
 | `offset` | length | `0mm` |  | Grow (positive) or shrink (negative) the shape. |
 | `edge_band` | length | `2mm` |  | Kura default: content within 2 mm of a cut is at risk of being trimmed (half of a 3 mm bleed plus tolerance). |
+| `min_overlap` | length | `0mm` |  | Objects reaching less far into the shape count as outside. |
 
 #### `content.sharp_corners`: Sharp corners and tight curves
 
@@ -1752,6 +1800,21 @@ How many inks receive a non-zero amount.
 | `paint` | enum | `any` | any, fill, stroke | Any: the fill for filled objects and the stroke for stroked ones. |
 | `kind` | enum | `any` | any, process, spot |  |
 
+#### `color.near`: Close to a colour
+
+Whether the object is painted with a given colour, or one close to it.
+
+- Value: `bool`
+- Operators: `is`
+- Applies to: object
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `paint` | enum | `any` | any, fill, stroke | Any: the fill for filled objects and the stroke for stroked ones. |
+| `color` | text | required |  | Such as cmyk 0 100 100 0, rgb 255 0 0 or gray 50. |
+| `tolerance` | percent | `1%` |  | Hides rounding only. |
+
 #### `color.overprint`: Overprint
 
 Whether overprint is on for the fill or the stroke, and the overprint mode.
@@ -1811,6 +1874,19 @@ Name and kind of a Separation or DeviceN colorant.
 | `property` | enum | `name` | name, kind, colour_system, name_encoding_valid, alternate_value |  |
 | `component` | count | `1` |  | For alternate_value: which alternate component (1-4). |
 
+#### `color.spot_alternate`: Alternate value of a spot colour
+
+One component of the colour that stands in for a spot colour: percent for gray, RGB and CMYK, the plain value for Lab.
+
+- Value: `number`
+- Operators: `<`, `<=`, `==`, `!=`, `>=`, `>`, `multiple_of`
+- Applies to: object
+- References: ISO 32000-2 8.6.6.4
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `component` | count | `1` |  | Which component, counted from 1. |
+
 #### `color.total_ink`: Total ink of the object
 
 Sum of all ink percentages of the object's colour.
@@ -1824,6 +1900,20 @@ Sum of all ink percentages of the object's colour.
 |---|---|---|---|---|
 | `paint` | enum | `any` | any, fill, stroke | Any: the fill for filled objects and the stroke for stroked ones. |
 | `process_only` | bool | `false` |  |  |
+
+#### `color.lowest_ink`: Smallest ink of the object
+
+Smallest amount above zero among the inks of the object's colour, in percent.
+
+- Value: `percent`
+- Operators: `<`, `<=`, `==`, `!=`, `>=`, `>`, `multiple_of`
+- Applies to: object
+- References: Kura
+- Notes: Very light tints do not hold on press.
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `paint` | enum | `any` | any, fill, stroke | Any: the fill for filled objects and the stroke for stroked ones. |
 
 #### `color.unused_resource`: Unused colour resources
 
@@ -1908,6 +1998,33 @@ Text of a descriptive tag in an ICC profile.
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `tag` | enum | `description` | description, copyright, calibration_date, device_manufacturer, device_model, technology, viewing_conditions, screening, rendering_info, named_colours |  |
+| `profile` | enum | `object` | object, output_intent, output_intent_pdfa, output_intent_pdfe |  |
+
+#### `icc.tags`: ICC profile tags
+
+Signatures of the tags an ICC profile holds.
+
+- Value: `list`
+- Operators: `includes`, `excludes`, `count`
+- Applies to: document
+- References: ISO 15076-1 9.2
+- Notes: Values are tag signatures such as desc, cprt, wtpt, bkpt, A2B0, A2B1, A2B2, B2A0, B2A1, B2A2, gamt, targ, kTRC, rXYZ.
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `profile` | enum | `object` | object, output_intent, output_intent_pdfa, output_intent_pdfe |  |
+
+#### `icc.valid`: ICC profile is valid
+
+The ICC profile can be read and used for a conversion.
+
+- Value: `bool`
+- Operators: `is`
+- Applies to: document
+- References: ISO 15076-1 7
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
 | `profile` | enum | `object` | object, output_intent, output_intent_pdfa, output_intent_pdfe |  |
 
 ### Transparency
@@ -2227,7 +2344,7 @@ A metric from the font descriptor.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `metric` | enum | `x_height` | x_height, stem_h, avg_width, max_width, bbox_left, bbox_bottom, bbox_right, bbox_top, largest_cid |  |
+| `metric` | enum | `x_height` | x_height, stem_h, avg_width, max_width, bbox_left, bbox_bottom, bbox_right, bbox_top, largest_cid, cmap_tables |  |
 
 #### `font.name`: Font name
 
@@ -2438,7 +2555,7 @@ Layers marked as processing steps (die lines, varnish, white, braille and so on)
 - Operators: `includes`, `excludes`, `count`
 - Applies to: object
 - References: ISO 19593-1 5
-- Notes: Value lists the step types of the object's layers. Problems are reported by layer.processing_step_problem.
+- Notes: Value lists the step types of the object's layers, such as Structural/Cutting; a group alone (Structural) stands for all its types. Problems are reported by layer.processing_step_problem.
 
 No parameters.
 
@@ -2531,6 +2648,17 @@ Flags set on the annotation.
 - Applies to: annotation
 - References: ISO 32000-2 12.5.3; ISO 19005-2 6.3.2
 - Notes: Values: invisible, hidden, print, no_zoom, no_rotate, no_view, read_only, locked, toggle_no_view, locked_contents; 'missing' when there is no F entry.
+
+No parameters.
+
+#### `annotation.opacity`: Annotation opacity
+
+How opaque the annotation says it is, in percent.
+
+- Value: `percent`
+- Operators: `<`, `<=`, `==`, `!=`, `>=`, `>`, `multiple_of`
+- Applies to: annotation
+- References: ISO 32000-2 12.5.2
 
 No parameters.
 
@@ -2942,7 +3070,7 @@ A field of the record stored with the seal.
 
 #### `seal.state`: Kura check seal
 
-State of the seal Kura adds when it certifies that a file passed a check profile.
+State of the preflight certificate in the file: a signed ticket in the metadata, or the seal Kura adds.
 
 - Value: `enum`
 - Operators: `==`, `!=`, `in`, `not_in`
@@ -3271,7 +3399,7 @@ Properties of a structure element.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `property` | enum | `type` | type, child_count, language, has_language, language_valid, language_is_text_string |  |
+| `property` | enum | `type` | type, child_count, language, has_language, language_valid, language_is_text_string, type_is_utf8 |  |
 
 #### `structure.empty_block`: Empty block element
 
@@ -3441,6 +3569,19 @@ Spot colour measurement data (CxF/X-4) attached to the output intent and its con
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `property` | enum | `conformance` | conformance, has_entry_for_colour, colours_without_entry, process_colours_without_entry, stray_entries, in_data_and_mixing_hints, valid, mixing_hints_present |  |
+
+#### `output_intent.colour_entries`: Colour exchange entries
+
+Number of colours with measurement data in the PDF/X output intent, or of spot colours without it.
+
+- Value: `count`
+- Operators: `<`, `<=`, `==`, `!=`, `>=`, `>`, `multiple_of`
+- Applies to: document
+- References: ISO 17972-4; ISO 15930-9 6
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `which` | enum | `present` | present, missing |  |
 
 #### `output_intent.count`: Number of output intents
 
@@ -3713,29 +3854,37 @@ Writes the file with the given version number.
 
 #### `page.add_marks`: Add printer's marks
 
-Adds crop and registration marks around the trim box, enlarging the media box if needed.
+Draws printer's marks around the trim box: trim and bleed marks, registration targets, colour bars and page information. The page grows where they need room.
 
 - References: ISO 32000-2 14.11.3
 
-- Notes: Marks are drawn in the registration colour and tagged as printer's marks.
+- Notes: Marks are upright as the page is seen, in a form XObject tagged as a page artifact; running the fix again replaces them. Sizes are on paper.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
+| `trim_marks` | bool | `true` |  | Lines at the corners of the trimmed page. Every trimmed job needs them. |
+| `bleed_marks` | bool | `false` |  | Shorter lines at the corners of the bleed, on pages that have one. Only some printers ask for them. |
+| `registration` | bool | `true` |  | A target in the middle of each side, in every ink. Used to align the inks. |
+| `colour_bars` | bool | `false` |  | Patches of every ink used on the page, their halftones and overprints. Only for proofs and process control. |
+| `page_info` | bool | `false` |  | File name, page, date and the name of every ink, each in its own ink. Only when plates are sorted by hand. |
 | `offset` | length | `3mm` |  | Marks start outside a 3 mm bleed (common print practice). |
 | `length` | length | `5mm` |  | Kura default, matches common print practice. |
 | `line_width` | length | `0.25pt` |  | Thin enough to be precise, thick enough to print. |
 | `enlarge_media` | bool | `true` |  |  |
+| `layer` | text | empty |  | Name of a layer that holds the marks. Empty: no layer. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `page.crop_to`: Crop to content
 
-Sets the crop box to the visible content or to everything that leaves ink.
+Crops pages to the objects on them (content) or to what is really visible (ink). Other page boxes that reach further are cut back.
 
 - References: Kura
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `to` | enum | `content` | content, ink |  |
+| `margin` | length | `0mm` |  | Space to keep around the content. |
+| `resolution` | resolution | `150` |  | How finely the page is drawn to find what is visible. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `page.mirror`: Mirror pages
@@ -3768,6 +3917,7 @@ Replaces the page content with an image of the rendered page, keeping the text i
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `resolution` | resolution | `300ppi` |  | 300 ppi is the usual print resolution for continuous-tone images. |
+| `color` | enum | `auto` | auto, inks, rgb | inks keeps the page's CMYK and spot inks and prints overprint as it is set; auto uses inks unless the page also holds RGB and names no output profile. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `page.remove_user_unit`: Remove page scaling
@@ -3804,16 +3954,19 @@ Turns pages clockwise by a multiple of 90 degrees.
 
 #### `page.scale`: Scale pages
 
-Scales pages proportionally to a target size, optionally only when they are larger, and can scale the content within an unchanged page.
+Scales pages to a target size, measured on the trim box; every page box is scaled along. Can also scale the content within an unchanged page.
 
 - References: ISO 216
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `width` | length | required |  |  |
-| `height` | length | required |  |  |
+| `width` | length | `0mm` |  |  |
+| `height` | length | `0mm` |  |  |
 | `mode` | enum | `page` | page, content_only |  |
 | `only_if_larger` | bool | `false` |  |  |
+| `percent` | percent | `0%` |  | Scale by a percentage instead of to a size. |
+| `fit` | enum | `inside` | inside, outside, white_space, cut, stretch | inside and outside keep the page's proportions; white_space and cut give every page exactly the target size, with the content fitted inside it or filling it; stretch changes the proportions. |
+| `turn_to_match` | bool | `true` |  | Swap width and height for pages that lie the other way. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `page.set_box`: Set a page box
@@ -3821,6 +3974,8 @@ Scales pages proportionally to a target size, optionally only when they are larg
 Sets a page box from another box, from the visible content or from printer's marks, with margins.
 
 - References: ISO 32000-2 14.11.2; ISO 15930-7 6.2
+
+- Notes: Crop marks are lines at the four corners outside the page; pages without them are left alone.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
@@ -3831,6 +3986,7 @@ Sets a page box from another box, from the visible content or from printer's mar
 | `top` | length | `0mm` |  |  |
 | `bottom` | length | `0mm` |  |  |
 | `when` | enum | `always` | always, missing |  |
+| `bleed_too` | bool | `false` |  | With crop marks: also set the bleed box, from the bleed marks or to where the crop marks begin. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `page.insert`: Insert pages
@@ -3845,6 +4001,7 @@ Inserts empty pages, or copies of pages, before or after pages.
 | `pages` | text | `all` |  | all, odd, even, first, last or numbers such as 1-3,7. |
 | `count` | count | `1` |  |  |
 | `duplicate` | bool | `false` |  | Insert copies of the page instead of empty ones. |
+| `annotations` | bool | `true` |  | Copies bring the page's annotations along; form fields never. |
 
 #### `page.nest_boxes`: Nest page boxes
 
@@ -3932,6 +4089,180 @@ Sets a page box from another box, with a given or a changed size.
 | `add_height` | length | `0mm` |  |  |
 | `x` | length | `0mm` |  |  |
 | `y` | length | `0mm` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+### Bleed
+
+#### `bleed.around_shape`: Bleed around a die line
+
+Adds bleed around an irregular cutting contour by extending the artwork outward.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `amount` | length | `3mm` |  | Same as rectangular bleed. |
+| `resolution` | resolution | `300ppi` |  |  |
+| `die_line_check` | text | empty |  | Check that selects the cutting contour. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `bleed.generate`: Generate bleed
+
+Extends content that touches the trim edge into the bleed by mirroring or stretching the edge, in the inks of the page, then sets the bleed box.
+
+- References: Ghent Workgroup specification 2015
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `amount` | length | `3mm` |  | 3 mm is what most printers ask for (Ghent Workgroup and common print practice). |
+| `top` | length | empty |  | Bleed at the top, where it differs from the amount. |
+| `bottom` | length | empty |  | Bleed at the bottom, where it differs from the amount. |
+| `left` | length | empty |  | Bleed at the left side, where it differs from the amount. |
+| `right` | length | empty |  | Bleed at the right side, where it differs from the amount. |
+| `method` | enum | `mirror` | mirror, stretch |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `bleed.scale_pages`: Bleed by enlarging pages
+
+Enlarges the page content about the middle of the trim box until it fills the bleed; the trim box stays.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `amount` | length | `3mm` |  |  |
+| `max_distortion` | percent | `0%` |  | How much width and height may be enlarged differently; 0 keeps the proportions. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+### Added content
+
+#### `place.barcode`: Place barcode
+
+Adds a barcode or 2D code.
+
+- References: ISO/IEC 15417; ISO/IEC 18004
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `symbology` | enum | `code128` | ean13, ean8, upca, code128, code39, qr, datamatrix, pdf417 |  |
+| `data` | text | required |  |  |
+| `width` | length | required |  |  |
+| `height` | length | required |  |  |
+| `color` | text | `cmyk 0 0 0 100` |  | Solid black is the safe default for marks. |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.circle`: Place circle
+
+Adds a filled or stroked circle.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `diameter` | length | required |  |  |
+| `color` | text | `cmyk 0 0 0 100` |  | Solid black is the safe default for marks. |
+| `paint` | enum | `fill` | fill, stroke |  |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.html`: Place HTML
+
+Renders an HTML template and places it on pages. Templates read document facts from window.kura and call kura.printPages().
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `template` | text | required |  |  |
+| `per_page` | bool | `true` |  |  |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.pdf`: Place PDF page
+
+Places a page of another PDF.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `file` | text | required |  |  |
+| `page` | count | `1` |  |  |
+| `scale` | number | `1` |  |  |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.rectangle`: Place rectangle
+
+Adds a filled or stroked rectangle.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `width` | length | required |  |  |
+| `height` | length | required |  |  |
+| `color` | text | `cmyk 0 0 0 100` |  | Solid black is the safe default for marks. |
+| `paint` | enum | `fill` | fill, stroke |  |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `place.text`: Place text
+
+Adds text on pages. Text may contain {variables}, {page}, {pages} and {date}.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `text` | text | required |  |  |
+| `font` | text | `Helvetica` |  |  |
+| `size` | length | `10pt` |  |  |
+| `color` | text | `cmyk 0 0 0 100` |  | Solid black is the safe default for marks. |
+| `x` | length | `0mm` |  |  |
+| `y` | length | `0mm` |  |  |
+| `anchor` | enum | `center` | lower_left, lower_right, upper_left, upper_right, center, left, right, top, bottom |  |
+| `relative_to` | enum | `crop` | media, crop, bleed, trim, art |  |
+| `rotation` | angle | `0` |  |  |
+| `layer` | text | empty |  |  |
+| `position` | enum | `front` | front, back |  |
+| `pages` | text | `all` |  |  |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 ### Page content
@@ -4036,6 +4367,38 @@ Changes how the objects a check reports are painted.
 | `spot` | text | empty |  | Name of a spot colour; 'color' then describes how it looks. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
+### Graphics settings
+
+#### `graphics.remove`: Remove graphics state settings
+
+Removes device-dependent settings from graphics states.
+
+- References: ISO 32000-2 8.4.5; ISO 19005-2 6.2.5
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `settings` | list | required | flatness, smoothness, transfer, black_generation, undercolour_removal, rendering_intent |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `graphics.set`: Set graphics state values
+
+Sets values in graphics states.
+
+- References: ISO 32000-2 8.4.5
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `flatness` | number | empty |  |  |
+| `rendering_intent` | enum | empty | Perceptual, RelativeColorimetric, Saturation, AbsoluteColorimetric |  |
+| `only_unknown_intents` | bool | `false` |  | Sets the rendering intent only where the file names one that PDF does not know. |
+| `overprint_mode` | enum | empty | 0, 1 |  |
+| `fill_blend_mode` | text | empty |  |  |
+| `stroke_blend_mode` | text | empty |  |  |
+| `fill_alpha` | number | empty |  |  |
+| `stroke_alpha` | number | empty |  |  |
+| `black_point_compensation` | enum | empty | ON, OFF, Default |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
 ### Colour
 
 #### `color.convert`: Convert colours
@@ -4046,10 +4409,12 @@ Converts colours to a destination profile with rules per object kind and source 
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `destination` | text | required |  | ICC profile name, file or 'output_intent'. |
-| `rules` | list | required |  | Each rule: {objects, sources, action, intent}. objects: all, images, lossy_images, lossless_images, vector, text, shadings. sources: device_rgb, calibrated_rgb, device_cmyk, calibrated_cmyk, device_gray, calibrated_gray, lab, spot, registration. action: convert, keep, decalibrate, convert_alternate, decalibrate_and_convert, tag. |
+| `destination` | text | required |  | ICC profile name, file or 'output_intent' (the profile the document already names). |
+| `rules` | list | required |  | One rule a line, the first that fits an object wins: objects=, sources=, action=, intent=, destination="profile name" (its own target), embed=source or none, min_text_size= and max_text_size= in points as seen on the page (drawn Type 3 letters have no size and never fit such a rule). objects: all, images, lossy_images, lossless_images, vector, text, shadings. sources: device_rgb, calibrated_rgb, device_cmyk, calibrated_cmyk, device_gray, calibrated_gray, lab, spot, registration. action: convert, keep, decalibrate, convert_alternate, decalibrate_and_convert, tag. |
 | `embed` | enum | `output_intent` | output_intent, source, none |  |
 | `preserve_black` | bool | `true` |  | Keeps black text and line art on the black plate (common print practice). |
+| `keep_pure_black` | bool | `false` |  | Pure black (100% K, RGB 0 0 0, gray 0) of text and drawings stays pure black in the target. |
+| `keep_primaries` | bool | `false` |  | CMYK to CMYK: colours made of one, two or three inks keep to those inks, in the amounts that look closest. |
 | `black_point_compensation` | bool | `true` |  |  |
 | `process_separations_as_cmyk` | bool | `false` |  |  |
 | `grey_to_black` | bool | `false` |  |  |
@@ -4089,7 +4454,7 @@ No parameters.
 
 #### `color.map`: Replace colours
 
-Replaces one colour by another within a tolerance.
+Replaces one colour by another within a tolerance. In images, colours are replaced only when both are of the same kind, and a spot colour only gives its look.
 
 - References: Kura
 
@@ -4143,6 +4508,175 @@ Replaces colours close to a library colour (within a colour difference) by that 
 | `library` | text | required |  |  |
 | `max_delta_e` | number | `3` |  | ΔE 3 is a common just-noticeable difference in print. |
 
+### Spot colours
+
+#### `spot.merge_names`: Merge spot colours that look the same
+
+Gives spot colours with different names and the same process look one name, so that they print on one plate. Varnish, white and die lines often share a look with another colour; leave them out of the file or rename them first.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `prefer` | enum | `first` | first, most_used | Which of the names stays. |
+
+#### `spot.normalise_names`: Normalise spot names
+
+Gives spot colours whose names differ only in case, spacing or suffix one common name, and spells out short forms such as PMS.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `system` | enum | `any` | any, pantone, hks, others | others leaves Pantone and HKS colours alone. |
+
+#### `spot.registration_to_black`: Registration to black
+
+Repaints registration-colour content in black.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `spot.rename`: Rename spot colours
+
+Renames spot colours by name or pattern.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `from` | text | required |  |  |
+| `to` | text | required |  |  |
+
+#### `spot.unify_definitions`: Unify spot definitions
+
+Gives every use of a spot name the same alternate colour.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `prefer` | enum | `most_used` | most_used, first |  |
+
+#### `spot.set_look`: Set how a spot colour looks
+
+Replaces the process colours that stand for a spot colour on screen.
+
+- References: ISO 32000-1 8.6.6.4
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `match` | text | required |  | Name or regular expression. |
+| `look` | text | required |  | Such as cmyk 0 60 100 0. |
+
+#### `spot.to_process`: Spot colours to process
+
+Turns spot colours into process colours.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `match` | text | `.*` |  | Name or regular expression. |
+| `color` | text | empty |  | Full strength as process colour; empty uses the look the file gives. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+### Inks and screens
+
+#### `ink.dot_gain`: Compensate dot gain
+
+Applies a tone curve to process colours.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `curve` | text | required |  | Pairs 'input:output' in percent. |
+
+#### `ink.knockout_white`: Knock out white
+
+Switches overprint off for white objects so they stay visible.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `objects` | enum | `all` | all, text, vector |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `ink.min_line_width`: Thicken hairlines
+
+Gives lines that come out thinner than the minimum on the page the minimum width, in forms and patterns too.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `width` | length | `0.25pt` |  | 0.25 pt prints reliably on most presses (common print practice). |
+| `up_to` | length | `` |  | Only lines up to this width are changed. Empty: every line thinner than the width. |
+| `fills` | bool | `true` |  | Also widen filled shapes that are thin enough to be lines. Many programs write rules as filled rectangles. |
+| `patterns` | bool | `true` |  | Also lines inside tiling patterns. A hatch is printed like any other line. |
+| `type3` | bool | `false` |  | Also lines inside the letters of Type 3 fonts. Letters drawn as pictures would change their look. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `ink.overprint_black`: Overprint solid black
+
+Sets 100% black objects to overprint.
+
+- References: Kura
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `objects` | enum | `all` | all, text, vector |  |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `ink.white_plate`: Create a white plate
+
+Adds a white underprint separation under objects, along a shape, or as a full background.
+
+- References: ISO 19593-1 5
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `name` | text | `White` |  |  |
+| `look` | text | `cmyk 0 0 0 20` |  | A light grey so the plate is visible on screen. |
+| `mode` | enum | `objects` | objects, shape, background |  |
+| `grow` | length | empty |  | Makes the white area larger than the artwork; a negative length makes it smaller. |
+| `white_areas` | bool | `false` |  | Objects painted white get the white plate as well. |
+| `objects` | text | empty |  | Check that selects objects to underlay. |
+
+#### `ink.flatten_overprint`: Flatten overprint
+
+Works out what each overprinting object leaves of the inks underneath and paints the result, so the page looks the same with overprint switched off.
+
+- References: ISO 32000-1 8.6.7
+
+No parameters.
+
+#### `ink.apply_transfer_curves`: Apply transfer curves
+
+Works transfer curves into the colours and removes them.
+
+- References: ISO 32000-1 10.4
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
+#### `ink.set_halftone`: Set screens
+
+Gives each ink a screen ruling, angle and dot shape.
+
+- References: ISO 32000-1 10.5
+
+| Parameter | Type | Default | Values | Notes |
+|---|---|---|---|---|
+| `screens` | text | required |  | One screen per ink, separated by semicolons: name, lines per inch, angle, shape. Example: Cyan 150 15 round; Default 150 45 round. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
+
 ### Transparency
 
 #### `transparency.flatten`: Flatten transparency
@@ -4153,7 +4687,14 @@ Replaces transparency with opaque vector or raster content that looks the same.
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `raster_resolution` | resolution | `300ppi` |  |  |
+| `raster_resolution` | resolution | `300ppi` |  | Resolution of the parts that become pictures. |
+| `gradient_resolution` | resolution | `` |  | Resolution of see-through gradients with nothing else in them. Empty: the same as raster_resolution. |
+| `balance` | number | `100` |  | 100 keeps as much as possible as text and drawings; lower values turn an object into a picture once it would fall into too many pieces; 0 makes one picture of the whole page. |
+| `clip_to_outlines` | bool | `true` |  | Cuts pictures along the outline of the object they stand for; off, they are plain rectangles. |
+| `strokes_to_outlines` | bool | `false` |  | Draws the lines on flattened pages as filled shapes, so that they all print equally thick. |
+| `text_to_outlines` | bool | `false` |  | Draws the text on flattened pages as shapes. |
+| `keep_overprint` | bool | `true` |  | Off: overprinting objects are worked into what lies under them as well. |
+| `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 #### `transparency.remove_unneeded_groups`: Remove unneeded transparency groups
 
@@ -4167,13 +4708,15 @@ Drops page groups that contain nothing transparent.
 
 #### `transparency.set_blend_space`: Set page blending space
 
-Gives pages a transparency group with the chosen blending colour space.
+Sets the colour space in which transparent objects are blended, for pages and for groups inside them.
 
 - References: ISO 15930-7 6.3
 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `space` | enum | `output_intent` | output_intent, CMYK, sRGB, Gray | The print condition's space is what PDF/X expects. |
+| `space` | enum | `output_intent` | output_intent, CMYK, sRGB, Gray, DeviceCMYK, DeviceRGB, DeviceGray | The print condition's space is what PDF/X expects. |
+| `when` | enum | `always` | always, missing | missing leaves groups alone that name a blending space already. |
+| `add_page_groups` | bool | `true` |  | Also gives pages without a transparency group one. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 
 ### Text
@@ -4208,6 +4751,7 @@ Removes characters from the page that their font cannot draw. What follows them 
 | Parameter | Type | Default | Values | Notes |
 |---|---|---|---|---|
 | `only_empty` | bool | `true` |  | Leave characters alone that show a stand-in shape now. |
+| `unnamed_codes` | bool | `false` |  | Also remove tabs, line ends and other codes that stand for no character in the font. |
 
 ### Fonts
 

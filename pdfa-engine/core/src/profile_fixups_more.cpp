@@ -197,12 +197,15 @@ class ContentFilter : public Obj::TokenFilter {
   using MarkTest = std::function<bool(const std::string& tag, const std::string& name, Obj dict)>;
   ContentFilter(const MarkTest& mark, const std::set<std::string>& ops) : mark_(mark), ops_(ops) {}
   bool changed = false;
+  std::set<std::string> spare;
+  std::string instead;
 
   void handleToken(QPDFTokenizer::Token const& t) override {
     held_.push_back(t);
     if (t.getType() != QPDFTokenizer::tt_word) return;
     const std::string op = t.getValue();
     bool drop = ops_.count(op) > 0;
+    for (auto& h : held_) drop = drop && !(h.getType() == QPDFTokenizer::tt_name && spare.count(h.getValue()));
     if (op == "BMC" || op == "BDC") {
       drop = mark_ && marked(op == "BDC");
       dropped_.push_back(drop);
@@ -212,7 +215,7 @@ class ContentFilter : public Obj::TokenFilter {
     }
     if (drop) changed = true;
     else for (auto& h : held_) writeToken(h);
-    if (drop) write("\n");
+    if (drop) write("\n" + (ops_.count(op) ? instead : std::string()));
     held_.clear();
   }
   void handleEOF() override {
@@ -250,7 +253,8 @@ class ContentFilter : public Obj::TokenFilter {
 };
 
 int filterContent(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages,
-                  const std::function<bool(const std::string&, Obj)>& mark, const std::set<std::string>& ops) {
+                  const std::function<bool(const std::string&, Obj)>& mark, const std::set<std::string>& ops,
+                  const std::set<std::string>& spare = {}, const std::string& instead = "") {
   int n = 0;
   auto run = [&](QPDFPageObjectHelper ph, Obj res) {
     ContentFilter::MarkTest test;
@@ -262,6 +266,8 @@ int filterContent(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages,
       };
     }
     ContentFilter filter(test, ops);
+    filter.spare = spare;
+    filter.instead = instead;
     Pl_Buffer sink("content");
     try {
       ph.filterContents(&filter, &sink);
@@ -282,6 +288,29 @@ int filterContent(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages,
   }
   return n;
 }
+}
+
+int setRenderingIntent(const FixupCtx& f, const std::vector<QPDFObjectHandle>& states, const std::string& intent, bool onlyUnknown) {
+  static const std::set<std::string> known = {"/Perceptual", "/RelativeColorimetric", "/Saturation", "/AbsoluteColorimetric"};
+  Obj want = Obj::newName("/" + intent);
+  auto wrong = [&](Obj v) { return onlyUnknown ? v.isName() && !known.count(v.getName()) : !nameIs(v, want.getName().c_str()); };
+  int n = filterContent(f.ctx, f.pages, nullptr, {"ri"}, onlyUnknown ? known : std::set<std::string>{want.getName()}, want.getName() + " ri\n");
+  for (Obj g : states) {
+    if (!g.hasKey("/RI") || !wrong(g.getKey("/RI"))) continue;
+    g.replaceKey("/RI", want);
+    ++n;
+  }
+  eachDictIn(f.ctx, [&](Obj d) {
+    if (!nameIs(d.getKey("/Subtype"), "/Image") || !wrong(d.getKey("/Intent"))) return;
+    d.replaceKey("/Intent", want);
+    ++n;
+  });
+  if (onlyUnknown || intent == "RelativeColorimetric") return n;
+  for (auto& ph : f.pages) ph.addPageContents(Obj::newStream(&f.ctx.pdf, want.getName() + " ri\n"), true);
+  return n + static_cast<int>(f.pages.size());
+}
+
+namespace {
 
 struct Targets {
   std::map<std::string, Obj> names;
@@ -505,6 +534,31 @@ int removeLayers(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages, const std::
   return n;
 }
 
+}
+
+void flattenOptionalContent(Ctx& ctx, std::vector<QPDFPageObjectHelper>& pages, bool keepHidden, long long& droppedMarks, long long& droppedObjects) {
+  Obj root = ctx.pdf.getRoot();
+  if (!root.getKey("/OCProperties").isDictionary()) return;
+  std::set<QPDFObjGen> hidden;
+  if (!keepHidden) {
+    hidden = hiddenLayers(ctx);
+    ObjectChange change;
+    change.what = ObjectChange::kRemove;
+    change.inLayer = [&](Obj d) { return layerHides(d, hidden); };
+    int stuck = 0, n = changeObjectsByRules(ctx, pages, {}, change, stuck);
+    if (n < 0) ctx.scanIncomplete("the hidden layers");
+    droppedMarks += std::max(0, n);
+    droppedObjects += dropAnnots(ctx, pages, [&](Obj a) { return layerHides(a.getKey("/OC"), hidden); });
+  }
+  filterContent(ctx, pages, [](const std::string& tag, Obj) { return tag == "/OC"; }, {});
+  dropKey(ctx, "/OC", [](Obj d) {
+    Obj oc = d.getKey("/OC");
+    return oc.isDictionary() && (nameIs(oc.getKey("/Type"), "/OCG") || nameIs(oc.getKey("/Type"), "/OCMD") || nameIs(d.getKey("/Type"), "/XObject") || nameIs(d.getKey("/Type"), "/Annot"));
+  });
+  if (pages.size() >= QPDFPageDocumentHelper(ctx.pdf).getAllPages().size()) root.removeKey("/OCProperties");
+}
+
+namespace {
 bool fixDiscard(const FixupCtx& f) {
   Ctx& ctx = f.ctx;
   QPDF& pdf = ctx.pdf;
@@ -605,7 +659,9 @@ bool fixDiscard(const FixupCtx& f) {
          }
          return n;
        }}},
-      {"opi", {"image replacement (OPI) data", [&] { return dropKey(ctx, "/OPI"); }}},
+      {"opi", {"image replacement (OPI) data", [&] {
+         return dropKey(ctx, "/OPI", [](Obj d) { return nameIs(d.getKey("/Subtype"), "/Image") || nameIs(d.getKey("/Subtype"), "/Form"); });
+       }}},
       {"xfa", {"XFA form data", [&] {
          int n = rootKey("/NeedsRendering");
          Obj acro = root.getKey("/AcroForm");
@@ -792,6 +848,7 @@ bool fixPageInsert(const FixupCtx& f) {
         page = ph.shallowCopyPage().getObjectHandle();
         page.removeKey("/StructParents");
         page.removeKey("/B");
+        if (!f.flag("annotations")) page.removeKey("/Annots");
         Obj annots = page.getKey("/Annots"), own = Obj::newArray();
         for (int i = 0; annots.isArray() && i < annots.getArrayNItems(); ++i) {
           Obj a = annots.getArrayItem(i);
@@ -994,10 +1051,14 @@ bool fixPageSizeBox(const FixupCtx& f) {
                : anchor.find("upper") != std::string::npos || anchor == "top" ? r[3] - h : (r[1] + r[3] - h) / 2;
     x += f.num("x");
     y += f.num("y");
-    double m[4];
+    double m[4], to[4] = {x, y, x + w, y + h};
+    keepTrim(ph, target, to);
     if (target != "MediaBox" && readBox(ph.getAttribute("/MediaBox", true), m) &&
-        (x < m[0] - 1e-3 || y < m[1] - 1e-3 || x + w > m[2] + 1e-3 || y + h > m[3] + 1e-3))
-      page.replaceKey("/MediaBox", newBox(std::min(m[0], x), std::min(m[1], y), std::max(m[2], x + w), std::max(m[3], y + h)));
+        (x < m[0] - 1e-3 || y < m[1] - 1e-3 || x + w > m[2] + 1e-3 || y + h > m[3] + 1e-3)) {
+      double all[4] = {std::min(m[0], x), std::min(m[1], y), std::max(m[2], x + w), std::max(m[3], y + h)};
+      if (!page.hasKey("/CropBox")) keepTrim(ph, "MediaBox", all);
+      page.replaceKey("/MediaBox", newBox(all[0], all[1], all[2], all[3]));
+    }
     page.replaceKey("/" + target, newBox(x, y, x + w, y + h));
     ++n;
   }
@@ -1477,7 +1538,7 @@ bool fixFontOutline(const FixupCtx& f) {
 }
 
 bool fixTextCleanGlyphs(const FixupCtx& f) {
-  int n = cleanMissingGlyphs(f.ctx, f.flag("only_empty"));
+  int n = cleanMissingGlyphs(f.ctx, f.flag("only_empty"), f.flag("unnamed_codes"));
   if (n) f.note("removed " + countOf(n, "character", "characters") + " without a glyph; nothing moves on the page");
   else f.fail("no character needed it");
   return true;

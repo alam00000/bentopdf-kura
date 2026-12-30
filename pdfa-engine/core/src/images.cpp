@@ -303,6 +303,163 @@ bool imageUnusable(Ctx& ctx, bool mustSucceed, const char* code, const std::stri
 }
 }
 
+std::string predicted(const std::string& px, size_t row, int bpp) {
+  std::string out;
+  size_t rows = row ? px.size() / row : 0;
+  out.reserve(px.size() + rows);
+  std::string best, trial(row, '\0');
+  for (size_t y = 0; y < rows; ++y) {
+    const unsigned char* cur = reinterpret_cast<const unsigned char*>(px.data()) + y * row;
+    const unsigned char* up = y ? cur - row : nullptr;
+    long bestCost = -1;
+    int bestKind = 0;
+    for (int kind : {0, 1, 2, 4}) {
+      long cost = 0;
+      for (size_t i = 0; i < row; ++i) {
+        int a = i >= static_cast<size_t>(bpp) ? cur[i - bpp] : 0, b = up ? up[i] : 0, c = up && i >= static_cast<size_t>(bpp) ? up[i - bpp] : 0;
+        int guess = 0;
+        if (kind == 1) guess = a;
+        if (kind == 2) guess = b;
+        if (kind == 4) {
+          int p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+          guess = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        }
+        signed char v = static_cast<signed char>(cur[i] - guess);
+        trial[i] = static_cast<char>(v);
+        cost += std::abs(static_cast<int>(v));
+      }
+      if (bestCost < 0 || cost < bestCost) {
+        bestCost = cost;
+        bestKind = kind;
+        best = trial;
+      }
+    }
+    out += static_cast<char>(bestKind);
+    out += best;
+  }
+  return out;
+}
+
+void cutoutToStencil(Ctx& ctx, QPDFObjectHandle image) {
+  QPDFObjectHandle d = image.getDict(), ranges = d.getKey("/Mask"), cs = d.getKey("/ColorSpace");
+  if (!ranges.isArray()) return;
+  d.removeKey("/Mask");
+  QPDFObjectHandle copy = image.copyStream();
+  for (const char* k : {"/Decode", "/SMask"}) copy.getDict().removeKey(k);
+  if (cs.isArray() && cs.getArrayNItems() && (nameIs(cs.getArrayItem(0), "/Indexed") || nameIs(cs.getArrayItem(0), "/I"))) {
+    copy.getDict().replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceGray"));
+  }
+  RawImage raw = decodeImage(copy);
+  if (!raw.ok || ranges.getArrayNItems() < raw.comps * 2) return;
+  int bits = static_cast<int>(numOf(d.getKey("/BitsPerComponent"), 8)), top = bits < 8 ? (1 << bits) - 1 : 255;
+  std::vector<std::pair<int, int>> keep;
+  for (int c = 0; c < raw.comps; ++c) {
+    int lo = static_cast<int>(numOf(ranges.getArrayItem(c * 2), 0)), hi = static_cast<int>(numOf(ranges.getArrayItem(c * 2 + 1), 0));
+    keep.push_back(bits == 16 ? std::make_pair(lo >> 8, hi >> 8) : std::make_pair(lo, hi));
+  }
+  size_t row = (static_cast<size_t>(raw.width) + 7) / 8;
+  std::string out(row * raw.height, '\0');
+  const unsigned char* px = reinterpret_cast<const unsigned char*>(raw.samples.data());
+  for (int y = 0; y < raw.height; ++y) {
+    for (int x = 0; x < raw.width; ++x, px += raw.comps) {
+      bool gone = true;
+      for (int c = 0; gone && c < raw.comps; ++c) {
+        int v = px[c] * top / 255;
+        gone = v >= keep[c].first && v <= keep[c].second;
+      }
+      if (gone) out[y * row + x / 8] = static_cast<char>(out[y * row + x / 8] | (0x80 >> (x % 8)));
+    }
+  }
+  QPDFObjectHandle stencil = QPDFObjectHandle::newStream(&ctx.pdf, out);
+  stencil.replaceDict(QPDFObjectHandle::parse("<</Type /XObject /Subtype /Image /ImageMask true /BitsPerComponent 1>>"));
+  stencil.replaceStreamData(flateCompress(out), QPDFObjectHandle::newName("/FlateDecode"), QPDFObjectHandle::newNull());
+  stencil.getDict().replaceKey("/Width", QPDFObjectHandle::newInteger(raw.width));
+  stencil.getDict().replaceKey("/Height", QPDFObjectHandle::newInteger(raw.height));
+  d.replaceKey("/Mask", ctx.pdf.makeIndirectObject(stencil));
+}
+
+bool storePixels(QPDFObjectHandle image, const RawImage& img, bool lossy, size_t sourceBytes) {
+  QPDFObjectHandle d = image.getDict();
+  std::string data;
+  auto jpeg = [&](int quality) {
+    return img.comps == 4 ? encodeCmykJpeg(img.samples, img.width, img.height, quality)
+                          : encodeJpeg(img.samples, img.width, img.height, img.comps, quality);
+  };
+  if (lossy && (img.comps == 1 || img.comps == 3 || img.comps == 4)) {
+    data = jpeg(92);
+    if (sourceBytes && data.size() > 4 * sourceBytes) data = jpeg(80);
+  }
+  for (const char* k : {"/Filter", "/DecodeParms", "/Decode", "/SMaskInData"}) d.removeKey(k);
+  if (!data.empty()) {
+    image.replaceStreamData(data, QPDFObjectHandle::newName("/DCTDecode"), QPDFObjectHandle::newNull());
+  } else {
+    data = flateCompress(predicted(img.samples, static_cast<size_t>(img.width) * img.comps, img.comps));
+    if (!lossy && sourceBytes > 4096 && data.size() / 4 > sourceBytes) {
+      storePixels(image, img, true, sourceBytes);
+      return true;
+    }
+    QPDFObjectHandle p = QPDFObjectHandle::newDictionary();
+    p.replaceKey("/Predictor", QPDFObjectHandle::newInteger(15));
+    p.replaceKey("/Colors", QPDFObjectHandle::newInteger(img.comps));
+    p.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+    p.replaceKey("/Columns", QPDFObjectHandle::newInteger(img.width));
+    image.replaceStreamData(data, QPDFObjectHandle::newName("/FlateDecode"), p);
+    image.setFilterOnWrite(false);
+  }
+  d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+  d.replaceKey("/Width", QPDFObjectHandle::newInteger(img.width));
+  d.replaceKey("/Height", QPDFObjectHandle::newInteger(img.height));
+  return lossy;
+}
+
+void storePixels(QPDFObjectHandle image, std::string& samples, int width, int height, int comps, bool lossy) {
+  RawImage img;
+  img.width = width;
+  img.height = height;
+  img.comps = comps;
+  img.samples.swap(samples);
+  storePixels(image, img, lossy && static_cast<size_t>(width) * height > 262144);
+}
+
+void blankImage(Ctx& ctx, QPDFObjectHandle image) {
+  bool soft = false, hard = false;
+  for (QPDFObjectHandle o : ctx.pdf.getAllObjects()) {
+    if (!o.isStream()) continue;
+    soft = soft || o.getDict().getKey("/SMask").isSameObjectAs(image);
+    hard = hard || o.getDict().getKey("/Mask").isSameObjectAs(image);
+  }
+  QPDFObjectHandle d = image.getDict();
+  for (const char* k : {"/Filter", "/DecodeParms", "/ColorSpace", "/Decode", "/ImageMask", "/SMask", "/Mask", "/Matte", "/SMaskInData", "/Alternates", "/Intent"}) d.removeKey(k);
+  d.replaceKey("/Width", QPDFObjectHandle::newInteger(1));
+  d.replaceKey("/Height", QPDFObjectHandle::newInteger(1));
+  d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(soft ? 8 : 1));
+  if (soft) d.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceGray"));
+  else d.replaceKey("/ImageMask", QPDFObjectHandle::newBool(true));
+  image.replaceStreamData(std::string(1, hard ? '\0' : '\xff'), QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+}
+
+bool drawsPhotos(QPDFObjectHandle resources) {
+  if (!resources.isDictionary() || !resources.getKey("/XObject").isDictionary()) return false;
+  for (auto& x : resources.getKey("/XObject").getDictAsMap()) {
+    if (!x.second.isStream()) continue;
+    std::string f = x.second.getDict().getKey("/Filter").unparse();
+    if (f.find("/DCTDecode") != std::string::npos || f.find("/JPXDecode") != std::string::npos) return true;
+  }
+  return false;
+}
+
+bool jpxIsLossy(const std::string& raw) {
+  size_t at = raw.find("\xFF\x4F\xFF\x51");
+  if (at == std::string::npos) return false;
+  for (size_t p = at + 2; p + 14 <= raw.size();) {
+    unsigned char mark = static_cast<unsigned char>(raw[p + 1]);
+    if (static_cast<unsigned char>(raw[p]) != 0xFF || mark == 0x90) return false;
+    if (mark == 0x52) return raw[p + 13] == 0;
+    p += 2 + ((static_cast<unsigned char>(raw[p + 2]) << 8) | static_cast<unsigned char>(raw[p + 3]));
+  }
+  return false;
+}
+
 bool transcodeJpxImage(Ctx& ctx, QPDFObjectHandle image, bool mustSucceed) {
   if (ctx.opt.verifyOnly && ctx.isA() && ctx.part == 1) {
     ctx.issueMerged("JPX_IMAGE_NOTED", "JPEG2000 image found; PDF/A-1 sets no rule on it, so it is reported for information only", false);
@@ -325,6 +482,11 @@ bool transcodeJpxImage(Ctx& ctx, QPDFObjectHandle image, bool mustSucceed) {
   }
   std::string alpha;
   RawImage img = decodeJpxData(raw, alpha);
+  if (!img.ok && !ctx.opt.verifyOnly && img.error.find("unsupported") == std::string::npos) {
+    blankImage(ctx, image);
+    ctx.issueMerged("JPX_NONCONFORMING", "took out a JPEG2000 image whose data no reader can decode", true);
+    return true;
+  }
   if (!img.ok) {
     return imageUnusable(ctx, mustSucceed, "JPX_UNREADABLE", "JPEG2000 image could not be transcoded (" + img.error + ")");
   }
@@ -344,17 +506,10 @@ bool transcodeJpxImage(Ctx& ctx, QPDFObjectHandle image, bool mustSucceed) {
     ctx.issue("TRANSPARENCY_FLATTENED",
               "composited JPEG2000 alpha channel over white during transcode", true);
   }
-  image.replaceStreamData(img.samples, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
-  d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
-  d.replaceKey("/Width", QPDFObjectHandle::newInteger(img.width));
-  d.replaceKey("/Height", QPDFObjectHandle::newInteger(img.height));
+  bool lossy = storePixels(image, img, jpxIsLossy(raw), raw.size());
   const char* cs = img.comps == 1 ? "/DeviceGray" : (img.comps == 4 ? "/DeviceCMYK" : "/DeviceRGB");
   d.replaceKey("/ColorSpace", QPDFObjectHandle::newName(cs));
-  d.removeKey("/Filter");
-  d.removeKey("/DecodeParms");
-  d.removeKey("/Decode");
-  d.removeKey("/SMaskInData");
-  ctx.issue("JPX_TRANSCODED", "re-encoded JPEG2000 image as lossless Flate", true);
+  ctx.issue("JPX_TRANSCODED", std::string("re-encoded JPEG2000 image as ") + (lossy ? "JPEG" : "lossless Flate"), true);
   return true;
 }
 
@@ -427,7 +582,8 @@ void retagDctColorSpace(Ctx& ctx, QPDFObjectHandle image) {
   if (sizeWrong || ctx.isX() || ctx.isE()) {
     RawImage img = decodeDctData(raw);
     if (!img.ok && ctx.isX()) {
-      ctx.issueMerged("JPEG_DATA_UNREADABLE", "the data of a JPEG image cannot be decoded", ctx.opt.verifyOnly);
+      ctx.issueMerged("JPEG_DATA_UNREADABLE", ctx.opt.verifyOnly ? "the data of a JPEG image cannot be decoded" : "took out a JPEG image whose data no reader can decode", true);
+      if (!ctx.opt.verifyOnly) blankImage(ctx, image);
       return;
     }
     if (img.ok && img.damaged) {
@@ -589,48 +745,6 @@ bool flattenImageSMask(Ctx& ctx, QPDFObjectHandle image) {
   QPDFObjectHandle mask = d.getKey("/SMask");
   if (!mask.isStream()) return true;
 
-  {
-    QPDFObjectHandle md = mask.getDict();
-    int mbpc = md.getKey("/BitsPerComponent").isInteger()
-                   ? static_cast<int>(md.getKey("/BitsPerComponent").getIntValue())
-                   : 0;
-    bool jbig2 = false;
-    QPDFObjectHandle mf = md.getKey("/Filter");
-    if (nameIs(mf, "/JBIG2Decode")) jbig2 = true;
-    if (mf.isArray()) {
-      for (int i = 0; i < mf.getArrayNItems(); ++i) {
-        if (nameIs(mf.getArrayItem(i), "/JBIG2Decode")) jbig2 = true;
-      }
-    }
-    bool sameSize =
-        md.getKey("/Width").isInteger() && d.getKey("/Width").isInteger() &&
-        md.getKey("/Width").getIntValue() == d.getKey("/Width").getIntValue() &&
-        md.getKey("/Height").isInteger() && d.getKey("/Height").isInteger() &&
-        md.getKey("/Height").getIntValue() == d.getKey("/Height").getIntValue();
-    if ((mbpc == 1 || jbig2) && sameSize && !d.hasKey("/Mask")) {
-      QPDFObjectHandle dec = md.getKey("/Decode");
-      bool inverted = dec.isArray() && dec.getArrayNItems() == 2 &&
-                      numOf(dec.getArrayItem(0), 0) == 1.0;
-      if (inverted) {
-        md.removeKey("/Decode");
-      } else {
-        QPDFObjectHandle flip = QPDFObjectHandle::newArray();
-        flip.appendItem(QPDFObjectHandle::newInteger(1));
-        flip.appendItem(QPDFObjectHandle::newInteger(0));
-        md.replaceKey("/Decode", flip);
-      }
-      md.replaceKey("/ImageMask", QPDFObjectHandle::newBool(true));
-      md.removeKey("/ColorSpace");
-      md.removeKey("/Matte");
-      md.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(1));
-      d.replaceKey("/Mask", mask);
-      d.removeKey("/SMask");
-      ctx.issue("SMASK_TO_STENCIL",
-                "converted binary soft mask to a PDF 1.4 stencil mask (lossless)", true);
-      return true;
-    }
-  }
-
   RawImage m = decodeImage(mask);
   if (!m.ok || m.comps != 1) {
     ctx.fatal("TRANSPARENCY_P1",
@@ -697,17 +811,65 @@ bool flattenImageSMask(Ctx& ctx, QPDFObjectHandle image) {
     }
   }
 
-  image.replaceStreamData(img.samples, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
-  d.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+  QPDFObjectHandle was = d.getKey("/Filter");
+  if (was.isArray() && was.getArrayNItems()) was = was.getArrayItem(was.getArrayNItems() - 1);
+  storePixels(image, img, nameIs(was, "/DCTDecode") && img.samples.size() > 262144u * img.comps);
   d.removeKey("/SMask");
-  d.removeKey("/Decode");
-  d.removeKey("/DecodeParms");
-  d.removeKey("/Filter");
   ctx.issue("TRANSPARENCY_FLATTENED",
             "composited image soft mask over white background (visual difference possible if "
             "content lies underneath)",
             true);
   return true;
+}
+
+namespace {
+
+class InlineKeyFilter : public QPDFObjectHandle::TokenFilter {
+ public:
+  void handleToken(const QPDFTokenizer::Token& t) override {
+    if (!open) {
+      writeToken(t);
+      open = t.isWord("BI");
+      return;
+    }
+    if (!t.isWord("ID")) {
+      if (t.getType() != QPDFTokenizer::tt_comment) text += t.getRawValue();
+      return;
+    }
+    write(settled());
+    writeToken(t);
+    text.clear();
+    open = false;
+  }
+  void handleEOF() override { write(text); }
+
+ private:
+  std::string settled() const {
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"/BPC", "/BitsPerComponent"}, {"/CS", "/ColorSpace"}, {"/D", "/Decode"}, {"/DP", "/DecodeParms"},
+        {"/F", "/Filter"}, {"/H", "/Height"}, {"/IM", "/ImageMask"}, {"/I", "/Interpolate"},
+        {"/L", "/Length"}, {"/W", "/Width"}};
+    QPDFObjectHandle d;
+    try {
+      d = QPDFObjectHandle::parse("<<" + text + ">>");
+    } catch (...) {
+      return text;
+    }
+    bool twice = false;
+    for (const auto& n : kNames) {
+      if (!d.isDictionary() || !d.hasKey(n.first) || !d.hasKey(n.second)) continue;
+      d.removeKey(n.second);
+      twice = true;
+    }
+    if (!twice) return text;
+    std::string out = "\n";
+    for (const std::string& k : d.getKeys()) out += k + " " + d.getKey(k).unparse() + "\n";
+    return out;
+  }
+  bool open = false;
+  std::string text;
+};
+
 }
 
 void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_t minSize) {
@@ -749,7 +911,10 @@ void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_
         joined.push_back('\n');
       }
       all.replaceStreamData(joined, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
-      if (fits(page, all)) ph.externalizeInlineImages(minSize, true);
+      if (fits(page, all)) {
+        if (joined.find("BI") != std::string::npos) ph.addContentTokenFilter(std::make_shared<InlineKeyFilter>());
+        ph.externalizeInlineImages(minSize, true);
+      }
     } catch (...) {
     }
     stack.push_back(ph.getAttribute("/Resources", false));
@@ -769,6 +934,7 @@ void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_
         bool pattern = !f.getDict().hasKey("/Subtype");
         if (pattern) f.getDict().replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
         try {
+          f.addTokenFilter(std::make_shared<InlineKeyFilter>());
           QPDFPageObjectHelper(f).externalizeInlineImages(minSize, true);
         } catch (...) {
         }
@@ -794,7 +960,10 @@ void externalizeInlineImagesOnce(std::vector<QPDFPageObjectHelper>& pages, size_
         pd.replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
         pd.replaceKey("/Resources", fres);
         try {
-          if (fits(proc, proc)) QPDFPageObjectHelper(proc).externalizeInlineImages(minSize, true);
+          if (fits(proc, proc)) {
+            proc.addTokenFilter(std::make_shared<InlineKeyFilter>());
+            QPDFPageObjectHelper(proc).externalizeInlineImages(minSize, true);
+          }
         } catch (...) {
         }
         pd.removeKey("/Subtype");

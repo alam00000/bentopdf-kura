@@ -46,6 +46,11 @@ add_library(pdfa_core STATIC
   src/profile_check_ext_struct.cpp
   src/profile_vars.cpp
   src/profile_spatial.cpp
+  src/profile_effort.cpp
+  src/thin_lines.cpp
+  src/crop_marks.cpp
+  src/print_marks.cpp
+  src/inventory.cpp
   src/objlayer.cpp
   src/htmlshim.cpp
   src/jobs.cpp

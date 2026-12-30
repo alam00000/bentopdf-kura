@@ -1363,8 +1363,7 @@ void checkColorOperands(Ctx& ctx) {
 void fixIccChannelCounts(Ctx& ctx) {
   int fixed = 0;
   std::set<QPDFObjGen> seen;
-  for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-    if (!obj.isArray() || obj.getArrayNItems() < 2 || !nameIs(obj.getArrayItem(0), "/ICCBased")) continue;
+  for (QPDFObjectHandle obj : spaceArrays(ctx.pdf, {"/ICCBased"})) {
     QPDFObjectHandle st = obj.getArrayItem(1);
     if (!st.isStream() || !seen.insert(st.getObjGen()).second) continue;
     std::string head;
@@ -1565,14 +1564,6 @@ void passLimits(Ctx& ctx) {
     const bool fullNames = ctx.isA() && ctx.part >= 2;
     const std::set<std::string>& kStdFilters = ctx.isX() ? kPrintFilters : fullNames ? kFullFilters : kAllFilters;
     int nsf = 0, recoded = 0;
-    std::map<QPDFObjGen, std::string> maskOf;
-    for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
-      if (!obj.isStream()) continue;
-      for (const char* k : {"/SMask", "/Mask"}) {
-        QPDFObjectHandle m = obj.getDict().getKey(k);
-        if (m.isStream()) maskOf[m.getObjGen()] = k;
-      }
-    }
     for (QPDFObjectHandle obj : ctx.pdf.getAllObjects()) {
       if (!obj.isStream()) continue;
       QPDFObjectHandle sd = obj.getDict();
@@ -1610,20 +1601,12 @@ void passLimits(Ctx& ctx) {
           continue;
         } catch (...) {
         }
-        obj.replaceStreamData(std::string(), QPDFObjectHandle::newNull(),
-                              QPDFObjectHandle::newNull());
-        sd.removeKey("/Filter");
-        sd.removeKey("/DecodeParms");
         if (nameIs(sd.getKey("/Subtype"), "/Image")) {
-          auto role = maskOf.find(obj.getObjGen());
-          bool soft = role != maskOf.end() && role->second == "/SMask", hard = role != maskOf.end() && !soft;
-          for (const char* k : {"/ColorSpace", "/Decode", "/ImageMask", "/SMask", "/Mask", "/Matte", "/SMaskInData", "/Alternates", "/Intent"}) sd.removeKey(k);
-          sd.replaceKey("/Width", QPDFObjectHandle::newInteger(1));
-          sd.replaceKey("/Height", QPDFObjectHandle::newInteger(1));
-          sd.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(soft ? 8 : 1));
-          if (soft) sd.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceGray"));
-          else sd.replaceKey("/ImageMask", QPDFObjectHandle::newBool(true));
-          obj.replaceStreamData(std::string(1, hard ? '\0' : '\xff'), QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+          blankImage(ctx, obj);
+        } else {
+          obj.replaceStreamData(std::string(), QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+          sd.removeKey("/Filter");
+          sd.removeKey("/DecodeParms");
         }
         ++nsf;
       }
@@ -1747,7 +1730,7 @@ void passLimits(Ctx& ctx) {
                                                        &ctx.inlineImagesFixed, &ctx.contentPuaFixed);
       filter->setPatterns(ph.getAttribute("/Resources", false), true);
       ph.addContentTokenFilter(filter);
-    } else {
+    } else if (page.hasKey("/Contents")) {
       ctx.issueMerged("CONTENT_UNDECODABLE", "page content stream could not be decoded; left as-is",
                 false);
     }

@@ -1,4 +1,6 @@
 #include "profile_eval.hh"
+#include "passes.hh"
+#include "profile_spatial.hh"
 #include "profile_ext.hh"
 
 #include <qpdf/Pl_Buffer.hh>
@@ -21,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "fixup.hh"
 #include "fonts_ft.hh"
 #include "textextract.hh"
 #include "util.hh"
@@ -602,6 +605,26 @@ std::string spotKind(const std::string& n) {
   return "spot";
 }
 
+int evLowestInk(const PfAtom& a, const Subject& s, const Events&, bool&) {
+  std::vector<std::pair<std::string, double>> inks;
+  if (!objInks(s, a, inks)) return 0;
+  double low = 2;
+  for (const auto& ink : inks) {
+    if (ink.second > 0) low = std::min(low, ink.second);
+  }
+  return low > 1 ? 0 : compare(Value(low * 100.0), a);
+}
+
+int evSpotAlternate(const PfAtom& a, const Subject& s, const Events&, bool&) {
+  Obj o;
+  if (!objOf(s, o) || o.ci->cls != "separation") return 0;
+  double k = paramNum(a, "component");
+  if (k < 1 || k > static_cast<double>(o.ci->altValues.size())) return 0;
+  double v = o.ci->altValues[static_cast<size_t>(k) - 1];
+  const std::string& alt = o.ci->altName;
+  return compare(Value(alt == "DeviceCMYK" || alt == "DeviceGray" || alt == "DeviceRGB" ? v * 100.0 : v), a);
+}
+
 int evSpot(const PfAtom& a, const Subject& s, const Events&, bool&) {
   Obj o;
   if (!objOf(s, o) || (o.ci->cls != "separation" && o.ci->cls != "devicen")) return 0;
@@ -640,6 +663,21 @@ int evColorValue(const PfAtom& a, const Subject& s, const Events&, bool&) {
   std::string all;
   for (double c : *o.comps) all += (all.empty() ? "" : " ") + pct(c);
   return compare(Value(all), a);
+}
+
+int evColorNear(const PfAtom& a, const Subject& s, const Events&, bool&) {
+  Obj o;
+  ColorValue want;
+  if (!objOf(s, o) || !paintSelected(a, o) || !parseColorText(param(a, "color"), want)) return 0;
+  static const std::map<std::string, std::set<std::string>> same = {
+      {"/DeviceCMYK", {"DeviceCMYK", "ICCBased"}}, {"/DeviceRGB", {"DeviceRGB", "CalRGB", "ICCBased"}},
+      {"/DeviceGray", {"DeviceGray", "CalGray", "ICCBased"}}, {"/Lab", {"Lab"}}};
+  bool near = !o.ci->indexed && same.at(want.family).count(spaceName(*o.ci)) && o.comps->size() == want.values.size();
+  double tol = std::atof(param(a, "tolerance").c_str()) / 100.0 + 1e-6;
+  for (size_t i = 0; near && i < want.values.size(); ++i) {
+    near = std::fabs((*o.comps)[i] - want.values[i]) <= tol * (want.family == "/Lab" ? 100 : 1);
+  }
+  return compare(Value(boolText(near)), a);
 }
 
 const Box* namedBox(const PageFacts& p, const std::string& n) {
@@ -740,7 +778,14 @@ int evDistanceToBox(const PfAtom& a, const Subject& s, const Events&, bool&) {
   const Box* b = namedBox(*s.pageFacts, param(a, "box"));
   if (!b->valid) return 0;
   if (param(a, "side") == "inside" && boxRelation(*b, *bb) != "inside") return 0;
-  double d = std::min({std::fabs(bb->x0 - b->x0), std::fabs(bb->y0 - b->y0), std::fabs(b->x1 - bb->x1), std::fabs(b->y1 - bb->y1)});
+  static const char* names[] = {"left", "bottom", "right", "top"};
+  const double gaps[] = {std::fabs(bb->x0 - b->x0), std::fabs(bb->y0 - b->y0), std::fabs(b->x1 - bb->x1), std::fabs(b->y1 - bb->y1)};
+  std::vector<std::string> edges = paramList(a, "edges");
+  double d = 1e18;
+  for (int i = 0; i < 4; ++i) {
+    if (edges.empty() || std::find(edges.begin(), edges.end(), names[i]) != edges.end()) d = std::min(d, gaps[i]);
+  }
+  if (d > 1e17) return 0;
   return compare(Value(d), a);
 }
 
@@ -1312,6 +1357,8 @@ int evProcessingStep(const PfAtom& a, const Subject& s, const Events& ev, bool& 
   const StepUse& u = stepUse(ev);
   std::set<std::string> v;
   std::vector<QPDFObjectHandle> conds;
+  bool groupAsked = false;
+  for (const std::string& w : a.vals) groupAsked = groupAsked || w.find('/') == std::string::npos;
   if (s.paint || s.text || s.image) {
     if (!objectOcConds(s, ev, conds)) {
       supported = false;
@@ -1320,7 +1367,10 @@ int evProcessingStep(const PfAtom& a, const Subject& s, const Events& ev, bool& 
     for (QPDFObjectHandle c : conds) {
       for (QPDFObjectHandle g : ocgsOf(c)) {
         auto st = g.isIndirect() ? u.steps.find(g.getObjGen()) : u.steps.end();
-        if (st != u.steps.end()) v.insert(stepLabel(stepMeta(st->second)));
+        if (st == u.steps.end()) continue;
+        QPDFObjectHandle m = stepMeta(st->second);
+        v.insert(stepLabel(m));
+        if (groupAsked) v.insert(ocStr(m.getKey("/GTS_ProcStepsGroup")));
       }
     }
     return compare(Value(std::vector<std::string>(v.begin(), v.end())), a);
@@ -1329,7 +1379,10 @@ int evProcessingStep(const PfAtom& a, const Subject& s, const Events& ev, bool& 
   if (it != u.pageSteps.end()) {
     for (const QPDFObjGen& g : it->second) {
       auto st = u.steps.find(g);
-      if (st != u.steps.end()) v.insert(stepLabel(stepMeta(st->second)));
+      if (st == u.steps.end()) continue;
+      QPDFObjectHandle m = stepMeta(st->second);
+      v.insert(stepLabel(m));
+      if (groupAsked) v.insert(ocStr(m.getKey("/GTS_ProcStepsGroup")));
     }
   }
   return compare(Value(std::vector<std::string>(v.begin(), v.end())), a);
@@ -1843,7 +1896,8 @@ std::string sealState(const Events& ev) {
 int evSeal(const PfAtom& a, const Subject&, const Events& ev, bool&) {
   DocCache& c = docCache(ev);
   if (!c.sealDone) {
-    c.seal = sealState(ev);
+    c.seal = ticketState(ev);
+    if (c.seal.empty()) c.seal = sealState(ev);
     c.sealDone = true;
   }
   return compare(Value(c.seal), a);
@@ -2341,17 +2395,27 @@ int evUsesPlates(const PfAtom& a, const Subject& s, const Events& ev, bool&) {
   int pg = s.pageFacts->page;
   double minInk = paramNum(a, "min_ink") / 100.0;
   bool ignoreWhite = paramBool(a, "ignore_white");
+  const std::string& kind = param(a, "kind");
   std::set<std::string> want;
-  for (const std::string& p : paramList(a, "plates")) {
-    if (ignoreWhite && (lowerAscii(p) == "white" || p == "None")) continue;
-    want.insert(p);
+  for (const std::string& p : paramList(a, "plates")) want.insert(p);
+  auto wanted = [&](const std::string& n) {
+    if (n == "None" || (ignoreWhite && lowerAscii(n) == "white")) return false;
+    return kind == "listed" ? want.count(n) > 0 : kind == "all" || (kind == "process") == isProcessPlate(n);
+  };
+  if (const InkSheet* sheet = inkSheetOf(ev, *s.pageFacts, paramNum(a, "sample_resolution"))) {
+    const double side = paramNum(a, "min_area"), least = std::max(minInk, kInkEps) * 100.0;
+    bool any = false;
+    for (size_t i = 0; i < sheet->plates.size() && !any; ++i) {
+      any = wanted(std::get<0>(sheet->plates[i])) && inkPeakOf(*sheet, {i}, sheet->box, side) > least;
+    }
+    return compare(Value(any), a);
   }
   bool used = false;
   std::vector<std::pair<std::string, double>> inks;
   auto check = [&](const ColorInfo& ci, const std::vector<double>& c) {
     if (used || !inksOf(ci, c, inks)) return;
     for (const auto& [n, v] : inks) {
-      if (want.count(n) && v > std::max(minInk, kInkEps)) used = true;
+      if (wanted(n) && v > std::max(minInk, kInkEps)) used = true;
     }
   };
   for (const PaintEvent& e : ev.paints) {
@@ -2368,11 +2432,11 @@ int evUsesPlates(const PfAtom& a, const Subject& s, const Events& ev, bool&) {
     }
     const ColorInfo& ci = e.color;
     if (ci.cls == "cmyk" || (ci.cls == "icc" && ci.declaredComps == 4)) {
-      for (const std::string& p : processInks()) used = used || want.count(p);
+      for (const std::string& p : processInks()) used = used || wanted(p);
     } else if (ci.cls == "gray" || (ci.cls == "icc" && ci.declaredComps == 1)) {
-      used = used || want.count("Black");
+      used = used || wanted("Black");
     } else if (ci.cls == "separation" || ci.cls == "devicen") {
-      for (const std::string& n : ci.colorants) used = used || want.count(n);
+      for (const std::string& n : ci.colorants) used = used || wanted(n);
     }
   }
   return compare(Value(used), a);
@@ -2394,6 +2458,9 @@ void registerColorChecks(CheckTable& t) {
   t.add("color.space", evColorSpace);
   t.add("color.spot", evSpot);
   t.add("color.total_ink", evTotalInk);
+  t.add("color.lowest_ink", evLowestInk);
+  t.add("color.spot_alternate", evSpotAlternate);
+  t.add("color.near", evColorNear);
   t.add("color.value", evColorValue);
   t.add("content.box_relation", evBoxRelation);
   t.add("content.clipped", evClipped);

@@ -182,6 +182,22 @@ const std::set<QPDFObjGen>* ctxIdentityCmaps = nullptr;
 bool gStrictNotdef = false;
 bool gOnlyInvisible = false;
 bool gOnlyEmpty = false;
+bool gUnnamed = false;
+
+void findUnnamed(QPDFObjectHandle font, FontGlyphInfo& info) {
+  std::string kind = nameOf(font.getKey("/Subtype"));
+  if (kind != "/Type1" && kind != "/MMType1" && kind != "/TrueType") return;
+  QPDFObjectHandle fd = font.getKey("/FontDescriptor");
+  if (fontFileStream(fd).isStream()) return;
+  bool symbolic = fd.isDictionary() && (static_cast<long long>(numOf(fd.getKey("/Flags"), 0)) & 4) != 0;
+  SimpleEncoding enc = readEncoding(font, symbolic);
+  if (!enc.base && !symbolic && !substituteIsSymbolic(font)) enc.base = standardToUnicode;
+  if (!enc.base) return;
+  info.simple = true;
+  for (int code = 0; code < 256; ++code) {
+    if (enc.diffs[code] == "/.notdef" || (enc.diffs[code].empty() && !enc.base(code))) info.bad.insert(code);
+  }
+}
 
 bool drawsNotdef(FT_Face face) {
   return gOnlyEmpty && FT_Load_Glyph(face, 0, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) == 0 &&
@@ -456,6 +472,7 @@ void findMissing(FtLib& lib, QPDFObjectHandle font, FontGlyphInfo& info) {
 FontGlyphInfo analyzeFontGlyphs(FtLib& lib, QPDFObjectHandle font) {
   FontGlyphInfo info;
   findMissing(lib, font, info);
+  if (gUnnamed) findUnnamed(font, info);
   if (info.bad.empty() && info.badCodes.empty() && !info.unmappedBad) return info;
   info.widths = widthsOf(font);
   QPDFObjectHandle enc = font.getKey("/Encoding");
@@ -983,16 +1000,17 @@ void cleanGlyphs(Ctx& ctx, int& dropped, int& refDropped, int& langFixed) {
 }
 }
 
-int cleanMissingGlyphs(Ctx& ctx, bool onlyEmpty) {
+int cleanMissingGlyphs(Ctx& ctx, bool onlyEmpty, bool unnamed) {
   ctxIdentityCmaps = &ctx.identityCmaps;
   gStrictNotdef = false;
   gOnlyInvisible = true;
   gOnlyEmpty = onlyEmpty;
+  gUnnamed = unnamed;
   gAllCodes = false;
   gLangRule = 0;
   int dropped = 0, refDropped = 0, langFixed = 0;
   cleanGlyphs(ctx, dropped, refDropped, langFixed);
-  gOnlyInvisible = gOnlyEmpty = false;
+  gOnlyInvisible = gOnlyEmpty = gUnnamed = false;
   return dropped;
 }
 

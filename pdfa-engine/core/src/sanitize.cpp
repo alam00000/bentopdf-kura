@@ -25,8 +25,7 @@ bool actionAllowed(Ctx& ctx, QPDFObjectHandle action) {
   if (!action.isDictionary()) return ctx.opt.verifyOnly && ctx.isA();
   std::string s = nameOf(action.getKey("/S"));
   if (ctx.isX()) {
-    if (!ctx.opt.verifyOnly) return false;
-    if (!ctx.pdf20Print()) return s == "/GoTo";
+    if (!ctx.opt.verifyOnly || !ctx.pdf20Print()) return false;
     return s == "/GoTo" || s == "/GoToR" || s == "/GoToE" || s == "/GoToDp" || s == "/URI" ||
            s == "/SubmitForm" || s == "/Thread" || s == "/JavaScript" ||
            (s == "/Named" && kAllowedNamedActions.count(nameOf(action.getKey("/N"))) > 0);
@@ -53,6 +52,17 @@ bool actionAllowed(Ctx& ctx, QPDFObjectHandle action) {
     return kAllowedNamedActions.count(nameOf(action.getKey("/N"))) > 0;
   }
   return false;
+}
+
+void goToAsDestination(Ctx& ctx, QPDFObjectHandle holder) {
+  if (!ctx.isX() || ctx.opt.verifyOnly) return;
+  QPDFObjectHandle a = holder.getKey("/A");
+  if (!a.isDictionary() || nameOf(a.getKey("/S")) != "/GoTo") return;
+  QPDFObjectHandle to = a.getKey("/D");
+  if (!to.isArray() && !to.isName() && !to.isString()) return;
+  holder.removeKey("/A");
+  if (!holder.hasKey("/Dest")) holder.replaceKey("/Dest", to);
+  ctx.issue("ACTION_TO_DESTINATION", "a go-to-page action became a plain destination", true);
 }
 
 bool nextChainAllowed(Ctx& ctx, QPDFObjectHandle action, int depth) {
@@ -136,6 +146,7 @@ void sanitizeActionsIn(Ctx& ctx, QPDFObjectHandle dict, const std::string& where
                        bool aaAllowed = false, bool checkA = true) {
   if (!dict.isDictionary()) return;
   sanitizeAdditionalActions(ctx, dict, where, aaAllowed);
+  if (checkA) goToAsDestination(ctx, dict);
   if (checkA && dict.hasKey("/A")) {
     QPDFObjectHandle a = dict.getKey("/A");
     if (!actionAllowed(ctx, a)) {
@@ -154,7 +165,6 @@ void walkOutlines(Ctx& ctx, QPDFObjectHandle node, Visited& visited, int depth =
   for (QPDFObjectHandle item = node; item.isDictionary() && visited.enter(item);
        item = item.getKey("/Next")) {
     sanitizeActionsIn(ctx, item, "outline item");
-    if (ctx.isX() && item.hasKey("/Dest")) item.removeKey("/Dest");
     walkOutlines(ctx, item.getKey("/First"), visited, depth + 1);
   }
 }
@@ -1282,6 +1292,11 @@ void passStructure(Ctx& ctx) {
   stripSignatures(ctx, root);
 
   QPDFObjectHandle openAction = root.getKey("/OpenAction");
+  if (ctx.isX() && !ctx.opt.verifyOnly && openAction.isDictionary() && nameOf(openAction.getKey("/S")) == "/GoTo" && openAction.getKey("/D").isArray()) {
+    openAction = openAction.getKey("/D");
+    root.replaceKey("/OpenAction", openAction);
+    ctx.issue("ACTION_TO_DESTINATION", "a go-to-page action became a plain destination", true);
+  }
   if (openAction.isDictionary() && !actionAllowed(ctx, openAction)) {
     root.removeKey("/OpenAction");
     ctx.issue("ACTION_REMOVED", "removed forbidden /OpenAction", true);
@@ -1308,15 +1323,6 @@ void passStructure(Ctx& ctx) {
     }
   }
 
-  if (ctx.isX()) {
-    if (root.hasKey("/Dests")) root.removeKey("/Dests");
-    removeNamesTreeEntry(ctx, root, "/Dests", "DESTS_REMOVED", !ctx.opt.verifyOnly);
-    if (root.hasKey("/OpenAction") && !ctx.opt.verifyOnly) {
-      root.removeKey("/OpenAction");
-      ctx.issue("ACTION_REMOVED", "removed /OpenAction (navigation not used in print exchange)",
-                true);
-    }
-  }
   QPDFObjectHandle vp = root.getKey("/ViewerPreferences");
   if (ctx.isX() && vp.isDictionary()) {
     bool everyBleed = true;

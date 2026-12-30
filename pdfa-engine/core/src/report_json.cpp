@@ -57,6 +57,7 @@ std::string reportJson(const Result& r) {
          ",\"compliant\":" + (r.compliant ? "true" : "false") + ",\"level\":" + quoted(r.level) +
          ",\"error\":" + quoted(r.error) + ",\"errorCode\":" + quoted(r.errorCode) +
          ",\"suggested\":" + quoted(r.suggestedLevel) + ",\"analysis\":" + issueList(r.analysis) +
-         ",\"issues\":" + issueList(r.issues) + "}";
+         ",\"issues\":" + issueList(r.issues) +
+         (r.inventory.empty() ? std::string() : ",\"inventory\":" + r.inventory) + "}";
 }
 }

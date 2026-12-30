@@ -2441,10 +2441,11 @@ void rebuildSimpleWidths(Ctx&, QPDFObjectHandle font, const FtFace& sub) {
     }
   }
   SimpleEncoding enc = readEncoding(font, false);
+  const FT_UInt blank = glyphForCode(face, 32, SimpleEncoding(), false);
   QPDFObjectHandle widths = QPDFObjectHandle::newArray();
   for (int code = firstChar; code <= lastChar; ++code) {
     FT_UInt gid = glyphForCode(face, code, enc, false);
-    double adv = gid ? programAdvance(sub, hmtx, gid, upem) : 0;
+    double adv = programAdvance(sub, hmtx, gid ? gid : blank, upem);
     widths.appendItem(QPDFObjectHandle::newInteger(adv < 0 ? 0 : llround(adv)));
   }
   font.replaceKey("/FirstChar", QPDFObjectHandle::newInteger(firstChar));
@@ -3186,12 +3187,17 @@ void collectFonts(Ctx& ctx, QPDFObjectHandle res, Visited& visited,
 }
 }
 
+bool substituteIsSymbolic(QPDFObjectHandle font) {
+  return chooseSubstitute(font, font.getKey("/FontDescriptor")).symbolTable != nullptr;
+}
+
 bool simpleFontAdvances(QPDFObjectHandle font, std::vector<double>& w) {
   if (!font.isDictionary()) return false;
   QPDFObjectHandle fd = font.getKey("/FontDescriptor");
   bool symbolic = fd.isDictionary() && (static_cast<long long>(numOf(fd.getKey("/Flags"), 0)) & 4) != 0;
   FtLib lib;
   FtFace face;
+  FT_UInt blank = 0;
   QPDFObjectHandle prog = fontFileStream(fd);
   if (!(prog.isStream() && loadFace(lib, prog, face))) {
     SubstituteChoice c = chooseSubstitute(font, fd);
@@ -3203,6 +3209,7 @@ bool simpleFontAdvances(QPDFObjectHandle font, std::vector<double>& w) {
       return false;
     }
     symbolic = false;
+    blank = glyphForCode(face.face, 32, SimpleEncoding(), false);
   }
   if (!face.face) return false;
   HmtxTable hmtx = parseHmtx(face.data);
@@ -3211,7 +3218,7 @@ bool simpleFontAdvances(QPDFObjectHandle font, std::vector<double>& w) {
   w.assign(256, 0);
   for (int code = 0; code < 256; ++code) {
     FT_UInt gid = glyphForCode(face.face, code, enc, symbolic);
-    double adv = programAdvance(face, hmtx, gid, upem);
+    double adv = programAdvance(face, hmtx, gid ? gid : blank, upem);
     w[code] = adv < 0 ? 0 : adv;
   }
   return true;
@@ -4255,7 +4262,7 @@ void passFonts(Ctx& ctx) {
         }
         QPDFObjectHandle img =
             page.getKey("/Resources").getKey("/XObject").getKey("/FlatIm");
-        if (img.isStream()) {
+        if (img.isStream() && nameIs(img.getDict().getKey("/ColorSpace"), "/DeviceRGB")) {
           QPDFObjectHandle icc = buildIccStream(ctx, kSrgbIcc, kSrgbIccLen, 3);
           QPDFObjectHandle arr = QPDFObjectHandle::newArray();
           arr.appendItem(QPDFObjectHandle::newName("/ICCBased"));

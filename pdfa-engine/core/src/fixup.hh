@@ -30,6 +30,10 @@ struct FixupCtx {
 };
 
 using FixFn = bool (*)(const FixupCtx&);
+bool fixThinLines(const FixupCtx& f);
+bool fixColorConvert(const FixupCtx& f);
+void readColorJob(const Options& opt, const PfFix& f, ColorJob& job);
+bool fixPageAddMarks(const FixupCtx& f);
 FixFn findMoreFix(const std::string& id);
 FixFn findImageFix(const std::string& id);
 
@@ -68,6 +72,9 @@ std::string resolvePath(const FixupCtx& f, const std::string& path);
 std::vector<QPDFObjectHandle> colorantArrays(QPDF& pdf);
 QPDFObjectHandle outlineItem(Ctx& ctx, const std::string& title, QPDFObjectHandle page, double x, double y);
 bool renderedContentBox(Ctx& ctx, QPDFPageObjectHelper& ph, int pageIndex, double dpi, double out[4]);
+void keepTrim(QPDFPageObjectHelper& ph, const std::string& target, const double to[4]);
+int quarterTurns(QPDFPageObjectHelper& ph);
 void walkStruct(QPDFObjectHandle node, std::set<QPDFObjGen>& seen, int depth, const std::function<void(QPDFObjectHandle)>& fn);
 bool hasContentKids(QPDFObjectHandle e);
+int setRenderingIntent(const FixupCtx& f, const std::vector<QPDFObjectHandle>& states, const std::string& intent, bool onlyUnknown);
 }
