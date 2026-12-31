@@ -10025,6 +10025,12 @@
           "default": true
         },
         {
+          "name": "date",
+          "type": "text",
+          "default_reason": "Empty: the time now, in UTC.",
+          "description": "The date as the page information says it."
+        },
+        {
           "name": "layer",
           "type": "text",
           "default_reason": "Empty: no layer.",

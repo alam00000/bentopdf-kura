@@ -3872,6 +3872,7 @@ Draws printer's marks around the trim box: trim and bleed marks, registration ta
 | `length` | length | `5mm` |  | Kura default, matches common print practice. |
 | `line_width` | length | `0.25pt` |  | Thin enough to be precise, thick enough to print. |
 | `enlarge_media` | bool | `true` |  |  |
+| `date` | text | empty |  | The date as the page information says it. Empty: the time now, in UTC. |
 | `layer` | text | empty |  | Name of a layer that holds the marks. Empty: no layer. |
 | `only_where` | list | empty |  | Names of checks; the fix runs only on pages where one of them reported a hit. Empty: every page. |
 

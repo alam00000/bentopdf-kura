@@ -963,6 +963,7 @@ static const ParamDef kParams_f_page_add_marks[] = {
     {"length", "length", "5mm", true, false, ""},
     {"line_width", "length", "0.25pt", true, false, ""},
     {"enlarge_media", "bool", "true", true, false, ""},
+    {"date", "text", "", false, false, ""},
     {"layer", "text", "", false, false, ""},
     {"only_where", "list", "", false, false, ""},
 };
@@ -1772,7 +1773,7 @@ static const FixDef kFixes[] = {
     {"outline.repair", "structure", "Repair bookmarks", nullptr, 0},
     {"output_intent.remove_profile", "output_intent", "Remove output profile", nullptr, 0},
     {"output_intent.set", "output_intent", "Set output intent", kParams_f_output_intent_set, 6},
-    {"page.add_marks", "page", "Add printer's marks", kParams_f_page_add_marks, 12},
+    {"page.add_marks", "page", "Add printer's marks", kParams_f_page_add_marks, 13},
     {"page.crop_to", "page", "Crop to content", kParams_f_page_crop_to, 4},
     {"page.mirror", "page", "Mirror pages", kParams_f_page_mirror, 2},
     {"page.move_origin", "page", "Move media box to origin", kParams_f_page_move_origin, 1},

@@ -165,8 +165,8 @@ bool fixPageAddMarks(const FixupCtx& f) {
   std::string file = f.ctx.opt.inputName.empty() ? f.ctx.opt.inputPath : f.ctx.opt.inputName;
   size_t cut = file.find_last_of("/\\");
   if (cut != std::string::npos) file = file.substr(cut + 1);
-  std::string date = pdfNow(f.ctx);
-  date = date.size() >= 14 ? date.substr(2, 4) + "-" + date.substr(6, 2) + "-" + date.substr(8, 2) + " " + date.substr(10, 2) + ":" + date.substr(12, 2) + " UTC" : "";
+  std::string date = f.str("date"), now = pdfNow(f.ctx);
+  if (date.empty() && now.size() >= 14) date = now.substr(2, 4) + "-" + now.substr(6, 2) + "-" + now.substr(8, 2) + " " + now.substr(10, 2) + ":" + now.substr(12, 2) + " UTC";
   int n = 0;
   for (size_t slot = 0; slot < f.pages.size(); ++slot) {
     QPDFPageObjectHelper& ph = f.pages[slot];
